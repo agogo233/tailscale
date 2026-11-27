@@ -1,6 +1,4 @@
 IMAGE_REPO ?= tailscale/tailscale
-SYNO_ARCH ?= "x86_64"
-SYNO_DSM ?= "7"
 TAGS ?= "latest"
 
 PLATFORM ?= "flyio" ## flyio==linux/amd64. Set to "" to build all platforms.
@@ -89,17 +87,6 @@ kube-generate-all: kube-generate-deepcopy ## Refresh generated files for Tailsca
 # https://github.com/kubernetes-sigs/controller-runtime/blob/v0.16.3/pkg/cache/internal/cache_reader.go#L86-L89
 kube-generate-deepcopy: ## Refresh generated deepcopy functionality for Tailscale kube API types
 	./scripts/kube-deepcopy.sh
-
-spk: ## Build synology package for ${SYNO_ARCH} architecture and ${SYNO_DSM} DSM version
-	./tool/go run ./cmd/dist build synology/dsm${SYNO_DSM}/${SYNO_ARCH}
-
-spkall: ## Build synology packages for all architectures and DSM versions
-	./tool/go run ./cmd/dist build synology
-
-pushspk: spk ## Push and install synology package on ${SYNO_HOST} host
-	echo "Pushing SPK to root@${SYNO_HOST} (env var SYNO_HOST) ..."
-	scp tailscale.spk root@${SYNO_HOST}:
-	ssh root@${SYNO_HOST} /usr/syno/bin/synopkg install tailscale.spk
 
 .PHONY: check-image-repo
 check-image-repo:
