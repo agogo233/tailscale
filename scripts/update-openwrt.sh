@@ -4,7 +4,7 @@
 #
 # OpenWrt (x86_64) 更新 Tailscale：从 GitHub Release 固定地址重新下载
 # tailscale 到 /usr/bin/、tailscaled 到 /usr/sbin/ 并授予可执行权限（仅替换
-# 二进制；仅当旧版开机脚本仍引用旧路径时就地纠正，其余不修改 init 与开机自启）。
+# 二进制；仅当旧版开机脚本缺少可靠性项时整体重写，其余不修改 init 与开机自启）。
 #
 # 用法:
 #   wget -O- https://raw.githubusercontent.com/agogo233/tailscale/main/scripts/update-openwrt.sh | sh
@@ -50,6 +50,21 @@ main() {
     done
     [ "$CA_FOUND" -eq 1 ] || die "缺少 HTTPS CA 证书，请先: opkg install ca-bundle ca-certificates"
 
+    # --- 时间核对/同步（时钟错误会导致 HTTPS 证书校验失败、下载中断） ---
+
+    if [ "$(date +%Y)" -lt 2020 ]; then
+        echo "系统时间不正确（当前 $(date)），尝试同步时间..."
+        for s in ntp.aliyun.com pool.ntp.org; do
+            if command -v ntpdate >/dev/null 2>&1; then
+                ntpdate -u "$s" && break
+            fi
+            if command -v ntpd >/dev/null 2>&1; then
+                ntpd -q -n -p "$s" && break
+            fi
+        done
+    fi
+    [ "$(date +%Y)" -ge 2020 ] || echo "警告: 时间同步失败，HTTPS 下载可能失败，请手动校准时间（如 LuCI「系统->时间」或 date -s）后重跑"
+
     # --- 下载并原子替换二进制 ---
 
     # 检查文件为合法 ELF 二进制（防止错误页/HTML 被当作二进制安装）
@@ -80,10 +95,37 @@ main() {
     # 清理旧版遗留在 /usr/sbin 的 CLI，避免 PATH 中 /usr/sbin 优先遮蔽新装的 /usr/bin/tailscale
     rm -f /usr/sbin/tailscale
 
-    # 旧版开机脚本的 stop_service 可能仍引用 /usr/sbin/tailscale；就地纠正，避免停止服务时优雅断开失效
-    # 用完整的 "/usr/sbin/tailscale down" 精确匹配，避免误改守护进程路径 /usr/sbin/tailscaled
-    if [ -f /etc/init.d/tailscaled ] && grep -q '/usr/sbin/tailscale down' /etc/init.d/tailscaled 2>/dev/null; then
-        sed -i 's#/usr/sbin/tailscale down#/usr/bin/tailscale down#g' /etc/init.d/tailscaled
+    # 旧版开机脚本缺少可靠性项（防火墙模式/自动重启/残留清理）时整体重写为新版；
+    # 以 TS_DEBUG_FIREWALL_MODE 作标记保证幂等（新版 init 均含该标记）
+    if [ -f /etc/init.d/tailscaled ] && ! grep -q 'TS_DEBUG_FIREWALL_MODE' /etc/init.d/tailscaled 2>/dev/null; then
+        cat > /etc/init.d/tailscaled <<'INIT'
+#!/bin/sh /etc/rc.common
+START=95
+STOP=01
+USE_PROCD=1
+start_service() {
+    # 清理上次异常退出残留的防火墙规则（官方 OpenWrt 包同款做法）
+    /usr/sbin/tailscaled --cleanup
+
+    procd_open_instance
+    procd_set_param command /usr/sbin/tailscaled --state /etc/tailscale/tailscaled.state
+    # 防火墙模式 auto=按系统现有规则自动检测（兼容 iptables/nftables）
+    procd_set_param env TS_DEBUG_FIREWALL_MODE=auto
+    # 不上报日志到 tailscale.com（官方 OpenWrt 包同款设置）
+    procd_set_param env TS_NO_LOGS_NO_SUPPORT=true
+    # 崩溃自动重启
+    procd_set_param respawn
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+stop_service() {
+    /usr/bin/tailscale down
+    /usr/sbin/tailscaled --cleanup
+}
+INIT
+        chmod +x /etc/init.d/tailscaled
+        echo "开机脚本已升级（新增防火墙模式声明/崩溃自动重启/残留清理）"
     fi
 
     # --- 提示手动重启（Linux 原子替换不打断运行中的守护进程，需重启生效） ---

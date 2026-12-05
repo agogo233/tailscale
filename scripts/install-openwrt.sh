@@ -48,6 +48,21 @@ main() {
     done
     [ "$CA_FOUND" -eq 1 ] || die "缺少 HTTPS CA 证书，请先: opkg install ca-bundle ca-certificates"
 
+    # --- 时间核对/同步（时钟错误会导致 HTTPS 证书校验失败、下载中断） ---
+
+    if [ "$(date +%Y)" -lt 2020 ]; then
+        echo "系统时间不正确（当前 $(date)），尝试同步时间..."
+        for s in ntp.aliyun.com pool.ntp.org; do
+            if command -v ntpdate >/dev/null 2>&1; then
+                ntpdate -u "$s" && break
+            fi
+            if command -v ntpd >/dev/null 2>&1; then
+                ntpd -q -n -p "$s" && break
+            fi
+        done
+    fi
+    [ "$(date +%Y)" -ge 2020 ] || echo "警告: 时间同步失败，HTTPS 下载可能失败，请手动校准时间（如 LuCI「系统->时间」或 date -s）后重跑"
+
     # --- 下载并原子替换二进制 ---
 
     # 检查文件为合法 ELF 二进制（防止错误页/HTML 被当作二进制安装）
@@ -88,14 +103,24 @@ START=95
 STOP=01
 USE_PROCD=1
 start_service() {
+    # 清理上次异常退出残留的防火墙规则（官方 OpenWrt 包同款做法）
+    /usr/sbin/tailscaled --cleanup
+
     procd_open_instance
     procd_set_param command /usr/sbin/tailscaled --state /etc/tailscale/tailscaled.state
+    # 防火墙模式 auto=按系统现有规则自动检测（兼容 iptables/nftables）
+    procd_set_param env TS_DEBUG_FIREWALL_MODE=auto
+    # 不上报日志到 tailscale.com（官方 OpenWrt 包同款设置）
+    procd_set_param env TS_NO_LOGS_NO_SUPPORT=true
+    # 崩溃自动重启
+    procd_set_param respawn
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
 }
 stop_service() {
     /usr/bin/tailscale down
+    /usr/sbin/tailscaled --cleanup
 }
 INIT
 
