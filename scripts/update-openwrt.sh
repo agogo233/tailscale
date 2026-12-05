@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # OpenWrt (x86_64) 更新 Tailscale：从 GitHub Release 固定地址重新下载
-# tailscale / tailscaled 到 /usr/sbin/ 并授予可执行权限（仅替换二进制，
-# 不修改 procd init 脚本与开机自启，逻辑与 scripts/install-openwrt.sh 同构）。
+# tailscale 到 /usr/bin/、tailscaled 到 /usr/sbin/ 并授予可执行权限（仅替换
+# 二进制；仅当旧版开机脚本仍引用旧路径时就地纠正，其余不修改 init 与开机自启）。
 #
 # 用法:
 #   wget -O- https://raw.githubusercontent.com/agogo233/tailscale/main/scripts/update-openwrt.sh | sh
@@ -27,7 +27,7 @@ main() {
     }
 
     cleanup() {
-        rm -f /usr/sbin/.tailscale.new /usr/sbin/.tailscaled.new
+        rm -f /usr/bin/.tailscale.new /usr/sbin/.tailscaled.new
     }
     trap cleanup EXIT
 
@@ -40,6 +40,9 @@ main() {
     [ -f /etc/openwrt_version ] || die "未检测到 OpenWrt（缺少 /etc/openwrt_version），本脚本仅支持 OpenWrt"
 
     command -v wget >/dev/null 2>&1 || die "缺少 wget，请先: opkg install wget"
+
+    # 校验下载文件依赖 hexdump，缺失时提前给出明确提示
+    command -v hexdump >/dev/null 2>&1 || die "缺少 hexdump（BusyBox 组件），无法校验下载文件"
 
     CA_FOUND=0
     for f in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
@@ -56,22 +59,32 @@ main() {
         [ "$magic" = "7f454c46" ] || die "$1 不是有效的 ELF 二进制（下载可能损坏）"
     }
 
-    # install_bin <名称>: 下载到隐藏临时文件，校验后原子替换
+    # install_bin <名称> <目标目录>: 下载到隐藏临时文件，校验后原子替换
     install_bin() {
         name="$1"
-        tmp="/usr/sbin/.${name}.new"
+        dir="$2"
+        tmp="${dir}/.${name}.new"
         url="${BASE_URL}/${name}"
         echo "下载 ${url}"
-        wget -q -O "$tmp" "$url" || die "下载失败: ${url}"
+        wget -O "$tmp" "$url" || die "下载失败: ${url}"
         [ -s "$tmp" ] || die "下载内容为空: ${url}"
         check_elf "$tmp"
         chmod 0755 "$tmp"
-        mv -f "$tmp" "/usr/sbin/${name}"
-        echo "已更新 /usr/sbin/${name} (0755)"
+        mv -f "$tmp" "${dir}/${name}"
+        echo "已更新 ${dir}/${name} (0755)"
     }
 
-    install_bin tailscaled
-    install_bin tailscale
+    install_bin tailscaled /usr/sbin
+    install_bin tailscale /usr/bin
+
+    # 清理旧版遗留在 /usr/sbin 的 CLI，避免 PATH 中 /usr/sbin 优先遮蔽新装的 /usr/bin/tailscale
+    rm -f /usr/sbin/tailscale
+
+    # 旧版开机脚本的 stop_service 可能仍引用 /usr/sbin/tailscale；就地纠正，避免停止服务时优雅断开失效
+    # 用完整的 "/usr/sbin/tailscale down" 精确匹配，避免误改守护进程路径 /usr/sbin/tailscaled
+    if [ -f /etc/init.d/tailscaled ] && grep -q '/usr/sbin/tailscale down' /etc/init.d/tailscaled 2>/dev/null; then
+        sed -i 's#/usr/sbin/tailscale down#/usr/bin/tailscale down#g' /etc/init.d/tailscaled
+    fi
 
     # --- 提示手动重启（Linux 原子替换不打断运行中的守护进程，需重启生效） ---
 
