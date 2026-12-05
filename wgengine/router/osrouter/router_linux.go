@@ -102,6 +102,7 @@ type linuxRouter struct {
 	mu                sync.Mutex
 	addrs             map[netip.Prefix]bool
 	lastScanAddrs     set.Set[netip.Prefix] // desired addrs at the last successful orphan scan; nil until the first scan
+	serviceAddrs      map[netip.Prefix]bool // service addresses with a loopback rule
 	routes            map[netip.Prefix]bool
 	localRoutes       map[netip.Prefix]bool
 	snatSubnetRoutes  bool
@@ -486,6 +487,12 @@ func (r *linuxRouter) Set(cfg *router.Config) error {
 	}
 	r.addrs = newAddrs
 
+	newServiceAddrs, err := cidrDiff("serviceAddr", r.serviceAddrs, cfg.ServiceAddrs, r.addServiceAddr, r.delServiceAddr, r.logf)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	r.serviceAddrs = newServiceAddrs
+
 	// r.addrs only tracks what this instance configured, so it misses
 	// Tailscale addresses a previous instance left on a persistent tailscale0.
 	// After the reconcile above (so our own addresses and their loopback rules
@@ -493,20 +500,36 @@ func (r *linuxRouter) Set(cfg *router.Config) error {
 	// isn't desired and that we don't already track (prevAddrs). Like cidrDiff,
 	// this trusts cfg.LocalAddrs to be authoritative. See #19974.
 	//
+	// The sweep leaves cfg.ServiceAddrs alone. An operator serving a Tailscale
+	// Service in TUN mode may assign its addresses to the tunnel interface.
+	// The sweep is also skipped while cfg.LocalAddrs is empty, such as after
+	// "tailscale down". That config carries no ServiceAddrs, so the sweep
+	// could not tell a Service address from a stale one. The next Set with
+	// addresses runs the sweep again.
+	//
 	// TODO(bcreane): a late orphan with no config change -- IPv6 becoming
 	// available, or an external re-add -- isn't caught here; re-run this sweep on
 	// netmon.ChangeDelta to handle it. See tailscale/corp#43882.
 	wantAddrs := set.SetOf(cfg.LocalAddrs)
-	if r.lastScanAddrs == nil || !r.lastScanAddrs.Equal(wantAddrs) {
+	if len(cfg.LocalAddrs) == 0 {
+		r.lastScanAddrs = nil
+	} else if r.lastScanAddrs == nil || !r.lastScanAddrs.Equal(wantAddrs) {
 		if ifaceAddrs, err := r.tailscaleInterfaceAddrs(); err != nil {
 			r.logf("router: enumerating interface addresses failed, skipping orphan cleanup: %v", err)
 		} else {
 			r.lastScanAddrs = wantAddrs
 			kernelAddrs := r.deletableAddrs(ifaceAddrs)
+			serviceAddrs := make(set.Set[netip.Addr], len(cfg.ServiceAddrs))
+			for _, p := range cfg.ServiceAddrs {
+				serviceAddrs.Add(p.Addr())
+			}
 			var removed []netip.Prefix
 			for p := range orphanedAddrs(kernelAddrs, cfg.LocalAddrs) {
 				if prevAddrs[p] {
 					continue // an address we were tracking; cidrDiff already handled it
+				}
+				if serviceAddrs.Contains(p.Addr()) {
+					continue // assigned by the operator for a Service; not ours to remove
 				}
 				if err := r.delAddress(p); err != nil {
 					r.logf("router: removing stale address %v from %s failed: %v", p, r.tunname, err)
@@ -890,6 +913,11 @@ func (r *linuxRouter) setNetfilterModeLocked(mode preftype.NetfilterMode) error 
 			return fmt.Errorf("error adding loopback rule: %w", err)
 		}
 	}
+	for cidr := range r.serviceAddrs {
+		if err := r.addLoopbackRule(cidr.Addr()); err != nil {
+			return fmt.Errorf("error adding service loopback rule: %w", err)
+		}
+	}
 
 	// Re-add the CGNAT rules if we had any set.
 	// This does not call [linuxRouter.setCGNATDropModeLocked] because that
@@ -1175,6 +1203,19 @@ func (r *linuxRouter) addLoopbackRule(addr netip.Addr) error {
 	return nil
 }
 
+// addServiceAddr permits loopback traffic from the address of a
+// Tailscale Service this node hosts. Unlike [linuxRouter.addAddress],
+// it does not assign the address: in TUN mode the operator puts it on a
+// local interface, and in the default mode netstack terminates it.
+func (r *linuxRouter) addServiceAddr(addr netip.Prefix) error {
+	return r.addLoopbackRule(addr.Addr())
+}
+
+// delServiceAddr removes the rule added by [linuxRouter.addServiceAddr].
+func (r *linuxRouter) delServiceAddr(addr netip.Prefix) error {
+	return r.delLoopbackRule(addr.Addr())
+}
+
 // delLoopbackRule removes the firewall rule permitting loopback
 // traffic to a Tailscale IP.
 func (r *linuxRouter) delLoopbackRule(addr netip.Addr) error {
@@ -1413,7 +1454,7 @@ func (r *linuxRouter) enableIPForwarding() {
 }
 
 func writeSysctl(key, val string) error {
-	fn := "/proc/sys/" + strings.Replace(key, ".", "/", -1)
+	fn := "/proc/sys/" + strings.ReplaceAll(key, ".", "/")
 	if err := os.WriteFile(fn, []byte(val), 0644); err != nil {
 		return fmt.Errorf("sysctl(%v=%v): %v", key, val, err)
 	}

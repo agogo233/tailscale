@@ -410,6 +410,7 @@ type LogCatcher struct {
 	raw    bool // indicates whether to store the raw JSON logs uploaded, instead of just the text
 
 	nodeWriters map[string]io.Writer // by /node/<key> upload path, for nodes with no stderr to read
+	unexpected  []string             // log lines containing "[unexpected]"
 }
 
 // UseLogf makes the logcatcher implementation use a given logf function
@@ -431,6 +432,15 @@ func (lc *LogCatcher) logsContains(sub mem.RO) bool {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
 	return mem.Contains(mem.B(lc.buf.Bytes()), sub)
+}
+
+// unexpectedLines returns the captured log lines that contain
+// "[unexpected]", which tailscaled uses to flag conditions that
+// should never happen.
+func (lc *LogCatcher) unexpectedLines() []string {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	return lc.unexpected
 }
 
 func (lc *LogCatcher) numRequests() int {
@@ -553,6 +563,9 @@ func (lc *LogCatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		id := privID.Public().String()[:3] // good enough for integration tests
 		for _, ent := range jreq {
+			if strings.Contains(ent.Text, "[unexpected]") {
+				lc.unexpected = append(lc.unexpected, strings.TrimSpace(ent.Text))
+			}
 			if lc.raw {
 				lc.buf.Write(bodyBytes)
 				continue
@@ -640,6 +653,9 @@ func NewTestEnv(t testing.TB, opts ...TestEnvOpt) *TestEnv {
 		if err := e.TrafficTrap.Err(); err != nil {
 			e.t.Errorf("traffic trap: %v", err)
 			e.t.Logf("logs: %s", e.LogCatcher.logsString())
+		}
+		for _, line := range e.LogCatcher.unexpectedLines() {
+			e.t.Errorf("tailscaled logged: %s", line)
 		}
 		e.LogCatcherServer.Close()
 		e.TrafficTrapServer.Close()
@@ -1027,6 +1043,7 @@ func (n *TestNode) daemonEnv(ipnGOOS string) []string {
 		"TS_PANIC_IF_HIT_MAIN_CONTROL=1",
 		"TS_DISABLE_PORTMAPPER=1", // shouldn't be needed; test is all localhost
 		"TS_DEBUG_LOG_RATE=all",
+		"IN_TS_TEST=1", // upload logs immediately, so the LogCatcher sees them before the test ends; skip external network probes
 	}
 	if n.allowUpdates {
 		env = append(env, "TS_TEST_ALLOW_AUTO_UPDATE=1")
@@ -1394,6 +1411,33 @@ func (n *TestNode) MustStatus() *ipnstate.Status {
 		tb.Fatal(err)
 	}
 	return st
+}
+
+// AwaitPeerWireGuardEstablished waits for tailscaled to report an established
+// WireGuard session with the given peer on the IPN bus, and returns its state.
+//
+// tailscaled applies session state changes asynchronously,
+// so a status read right after traffic flows may not reflect them yet.
+// Call this first when a test depends on the session state.
+func (n *TestNode) AwaitPeerWireGuardEstablished(peer tailcfg.StableNodeID) ipn.PeerState {
+	tb := n.env.t
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	w, err := n.LocalClient().WatchIPNBus(ctx, ipn.NotifyPeerWireGuardState)
+	if err != nil {
+		tb.Fatalf("WatchIPNBus: %v", err)
+	}
+	defer w.Close()
+	for {
+		notify, err := w.Next()
+		if err != nil {
+			tb.Fatalf("waiting for an established WireGuard session with %v: %v", peer, err)
+		}
+		if st, ok := notify.PeerState[peer]; ok && st.PeerWireGuardState == ipn.PeerWireGuardStateEstablished {
+			return st
+		}
+	}
 }
 
 // PublicKey returns the hex-encoded public key of this node,

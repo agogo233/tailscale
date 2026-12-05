@@ -25,6 +25,7 @@ import (
 	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/types/dnstype"
+	"tailscale.com/types/jsonformat"
 	"tailscale.com/types/key"
 	"tailscale.com/types/opt"
 	"tailscale.com/types/structs"
@@ -201,7 +202,8 @@ type CapabilityVersion int
 //   - 150: 2026-10-13: Client handles app connectors with "mode": "magicip" as conn25.
 //   - 151: 2026-11-13: Client understands [nodecap.LogUploadAuth] for authenticated log uploads
 //   - 152: 2026-11-17: Client supports hybrid post-quantum handshakes
-const CurrentCapabilityVersion CapabilityVersion = 152
+//   - 153: 2026-12-02: conn25 connector enforces the proto/port ranges in [peercap.Conn25Prefix] grant values
+const CurrentCapabilityVersion CapabilityVersion = 153
 
 // ID is an integer ID for a user, node, or login allocated by the
 // control plane.
@@ -2796,12 +2798,7 @@ type SSHAction struct {
 
 	// SessionDuration, if non-zero, is how long the session can stay open
 	// before being forcefully terminated.
-	// It is encoded as an int64 of nanoseconds (Go's time.Duration
-	// wire format for encoding/json v1). It must not use a jsonv2
-	// format tag; the mere presence of one makes Go 1.27's
-	// encoding/json fail to decode the struct. See
-	// https://github.com/tailscale/tailscale/issues/20528.
-	SessionDuration time.Duration `json:"sessionDuration,omitempty"`
+	SessionDuration jsonformat.DurationAsIntegerNanos `json:"sessionDuration,omitempty"`
 
 	// AllowAgentForwarding, if true, allows accepted connections to forward
 	// the ssh agent if requested.

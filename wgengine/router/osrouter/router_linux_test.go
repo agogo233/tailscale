@@ -28,6 +28,7 @@ import (
 	"tailscale.com/tsconst"
 	"tailscale.com/tstest"
 	"tailscale.com/types/logger"
+	"tailscale.com/types/preftype"
 	"tailscale.com/util/eventbus"
 	"tailscale.com/util/eventbus/eventbustest"
 	"tailscale.com/util/linuxfw"
@@ -37,6 +38,89 @@ import (
 )
 
 type Config = router.Config
+
+// TestRouterServiceAddrs tests that the router keeps exactly one loopback
+// accept rule for each address of the Services the node hosts. It checks
+// that across netfilter mode changes, Service changes, and both in the
+// same Set.
+func TestRouterServiceAddrs(t *testing.T) {
+	lr, fake := newTestLinuxRouter(t)
+
+	// Two dual-stack Services, A and B.
+	const (
+		a4 = "100.101.102.105"
+		a6 = "fd7a:115c:a1e0::5"
+		b4 = "100.101.102.106"
+		b6 = "fd7a:115c:a1e0::6"
+	)
+	svcA := []string{a4, a6}
+	svcB := []string{b4, b6}
+	both := slices.Concat(svcA, svcB)
+
+	config := func(mode preftype.NetfilterMode, vips []string) *Config {
+		var addrs []netip.Prefix
+		for _, vip := range vips {
+			ip := netip.MustParseAddr(vip)
+			addrs = append(addrs, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+		return &Config{
+			LocalAddrs:    mustCIDRs("100.101.102.104/10"),
+			Routes:        addrs,
+			ServiceAddrs:  addrs,
+			NetfilterMode: mode,
+		}
+	}
+	loopbackRule := func(vip string) string {
+		family := "v4"
+		if netip.MustParseAddr(vip).Is6() {
+			family = "v6"
+		}
+		return family + "/filter/ts-input -i lo -s " + vip + " -j ACCEPT"
+	}
+
+	steps := []struct {
+		name string
+		mode preftype.NetfilterMode
+		vips []string // Service addresses in the config
+		want []string // Service addresses that must have a rule
+	}{
+		{"both services", netfilterOn, both, both},
+		{"netfilter off", netfilterOff, both, nil},
+		{"netfilter back on", netfilterOn, both, both},
+		{"nodivert", netfilterNoDivert, both, both},
+		{"back to on", netfilterOn, both, both},
+		{"remove B", netfilterOn, svcA, svcA},
+		{"add B back", netfilterOn, both, both},
+		{"off with both", netfilterOff, both, nil},
+		{"on while removing B", netfilterOn, svcA, svcA},
+		{"off with A", netfilterOff, svcA, nil},
+		{"on while adding B", netfilterOn, both, both},
+		{"services gone", netfilterOn, nil, nil},
+	}
+	for _, step := range steps {
+		if err := lr.Set(config(step.mode, step.vips)); err != nil {
+			t.Fatalf("%s: Set: %v", step.name, err)
+		}
+		got := fake.String()
+		lines := strings.Split(got, "\n")
+		for _, vip := range both {
+			want := 0
+			if slices.Contains(step.want, vip) {
+				want = 1
+			}
+			rule := loopbackRule(vip)
+			n := 0
+			for _, line := range lines {
+				if line == rule {
+					n++
+				}
+			}
+			if n != want {
+				t.Errorf("%s: %d copies of rule %q; want %d\n%s", step.name, n, rule, want, got)
+			}
+		}
+	}
+}
 
 func TestRouterStates(t *testing.T) {
 	basic := `
@@ -1779,6 +1863,89 @@ func TestSetInstallsLoopbackRuleForExistingAddr(t *testing.T) {
 	if !slices.Contains(nfr.ipt4["filter/ts-input"], wantRule) {
 		t.Errorf("loopback rule %q not installed for already-present addr; ts-input=%q",
 			wantRule, nfr.ipt4["filter/ts-input"])
+	}
+}
+
+// TestSetKeepsServiceAddrs verifies that the orphan sweep does not remove
+// Service addresses an operator assigned to the tunnel interface for a Service
+// served in TUN mode. The sweep still removes other stale addresses.
+func TestSetKeepsServiceAddrs(t *testing.T) {
+	lr, fake := newTestLinuxRouter(t)
+
+	const (
+		vip4   = "100.99.1.1/32 dev tailscale0"
+		vip6   = "fd7a:115c:a1e0::9901/128 dev tailscale0"
+		orphan = "100.64.0.99/32 dev tailscale0"
+	)
+	fake.ips = []string{vip4, vip6, orphan}
+	slices.Sort(fake.ips)
+
+	up := func(localAddr string) *Config {
+		return &Config{
+			LocalAddrs:    mustCIDRs(localAddr),
+			ServiceAddrs:  mustCIDRs("100.99.1.1/32", "fd7a:115c:a1e0::9901/128"),
+			NetfilterMode: netfilterOff,
+		}
+	}
+	checkVIPs := func(step string) {
+		t.Helper()
+		for _, vip := range []string{vip4, vip6} {
+			if !slices.Contains(fake.ips, vip) {
+				t.Errorf("%s: Service addr %q was removed; ips=%q", step, vip, fake.ips)
+			}
+		}
+	}
+
+	if err := lr.Set(up("100.64.0.1/32")); err != nil {
+		t.Fatalf("Set up: %v", err)
+	}
+	checkVIPs("up")
+	if slices.Contains(fake.ips, orphan) {
+		t.Errorf("orphan %q was not removed; ips=%q", orphan, fake.ips)
+	}
+
+	// "tailscale down" sends an empty config with no ServiceAddrs.
+	if err := lr.Set(&Config{NetfilterMode: netfilterOff}); err != nil {
+		t.Fatalf("Set down: %v", err)
+	}
+	checkVIPs("down")
+
+	// A LocalAddrs change triggers a new sweep.
+	if err := lr.Set(up("100.64.0.2/32")); err != nil {
+		t.Fatalf("Set up with new addr: %v", err)
+	}
+	checkVIPs("up with new addr")
+}
+
+// TestSetOrphanScanAfterDown verifies that an orphan that appears while the
+// router has no addresses stays in place until the next Set with addresses,
+// and is removed then even if LocalAddrs is the same as before the down.
+func TestSetOrphanScanAfterDown(t *testing.T) {
+	lr, fake := newTestLinuxRouter(t)
+
+	const orphan = "100.64.0.99/32 dev tailscale0"
+	up := &Config{
+		LocalAddrs:    mustCIDRs("100.64.0.1/32"),
+		NetfilterMode: netfilterOff,
+	}
+	if err := lr.Set(up); err != nil {
+		t.Fatalf("Set up: %v", err)
+	}
+
+	fake.ips = append(fake.ips, orphan)
+	slices.Sort(fake.ips)
+	if err := lr.Set(&Config{NetfilterMode: netfilterOff}); err != nil {
+		t.Fatalf("Set down: %v", err)
+	}
+	if !slices.Contains(fake.ips, orphan) {
+		t.Errorf("orphan removed while down; ips=%q", fake.ips)
+	}
+
+	if err := lr.Set(up); err != nil {
+		t.Fatalf("Set up again: %v", err)
+	}
+	if slices.Contains(fake.ips, orphan) {
+		t.Errorf("orphan not removed on the Set after down; ips=%q", fake.ips)
 	}
 }
 
