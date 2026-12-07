@@ -17,53 +17,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          submodules: true
           persist-credentials: false
-
-      - name: Clean wintun.props.user
-        shell: pwsh
-        run: |
-          if (Test-Path third_party/wintun/wintun.props.user) {
-              Remove-Item third_party/wintun/wintun.props.user
-          }
 
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-
-      - name: Setup MSBuild
-        id: msbuild
-        shell: pwsh
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
-              -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-              -property InstallationPath
-          if (-not $vs) { throw "vswhere did not find a VS installation" }
-          $msbuild = Join-Path $vs "MSBuild\Current\Bin\msbuild.exe"
-          "msbuild-path=$msbuild" | Out-File $env:GITHUB_OUTPUT
-
-      - name: Build wintun.dll
-        shell: pwsh
-        run: |
-          $msbuild = "${{ steps.msbuild.outputs.msbuild-path }}"
-          Push-Location third_party/wintun
-          & $msbuild setupapihost/setupapihost.vcxproj /p:Configuration=Release /p:Platform=x64
-          if ($LASTEXITCODE -ne 0) { throw "setupapihost.vcxproj build failed (exit $LASTEXITCODE)" }
-          # Modern Windows SDKs pull winsock2.h into iphlpapi.h; without this
-          # define, windows.h already included winsock.h, causing redefinition
-          # errors (C2375/C2011) in adapter.c. WIN32_LEAN_AND_MEAN keeps
-          # windows.h from including winsock.h.
-          $env:CL = "/DWIN32_LEAN_AND_MEAN"
-          & $msbuild api/api.vcxproj /p:Configuration=Release /p:Platform=x64
-          $apiExit = $LASTEXITCODE
-          Remove-Item Env:\CL -ErrorAction SilentlyContinue
-          Pop-Location
-          if ($apiExit -ne 0) { throw "api.vcxproj build failed (exit $apiExit)" }
-          if (-not (Test-Path third_party/wintun/Release/amd64/wintun.dll)) {
-              throw "wintun.dll build failed: output not found"
-          }
-          Write-Host "wintun.dll built: $(Get-Item third_party/wintun/Release/amd64/wintun.dll | Select-Object Length)"
 
       - name: Build tailscale binaries
         shell: pwsh
@@ -75,10 +34,24 @@ jobs:
           go build -trimpath -ldflags="$ldflags" -o build/tailscale.exe   ./cmd/tailscale
           go build -trimpath -ldflags="$ldflags" -o build/tailscaled.exe ./cmd/tailscaled
 
+      - name: Download wintun.dll
+        shell: pwsh
+        run: |
+          # Pinned to tsconst/wintun/wintun.go (Version 0.14.1). The official
+          # DLL embeds the signed wintun driver, which cannot be reproduced
+          # from source without a driver code-signing certificate.
+          $url = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          $sha = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+          Invoke-WebRequest -Uri $url -OutFile wintun.zip
+          $actual = (Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $sha) { throw "wintun.zip sha256 mismatch: got $actual, want $sha" }
+          Expand-Archive -Path wintun.zip -DestinationPath wintun-extract -Force
+          Copy-Item wintun-extract/wintun/bin/amd64/wintun.dll build/wintun.dll
+          Write-Host "wintun.dll: $((Get-Item build/wintun.dll).Length) bytes"
+
       - name: Stage package files
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path build | Out-Null
           Copy-Item scripts/windows/install.bat build/install.bat
           Copy-Item scripts/windows/uninstall.bat build/uninstall.bat
           $version = "${{ inputs.version }}"
@@ -87,7 +60,6 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          Copy-Item third_party/wintun/Release/amd64/wintun.dll build/
           $version = "${{ inputs.version }}"
           $pkg = "tailscale_${version}_windows_amd64"
           Compress-Archive -Path build/* -DestinationPath "${pkg}.zip"
