@@ -3,6 +3,7 @@ go.mod filter=go-mod eol=lf text
 *.adml eol=lf text
 *.admx eol=lf text
 *.bash eol=lf text
+*.bat eol=crlf text
 *.c eol=lf text
 *.cgi eol=lf text
 *.conf eol=lf text
