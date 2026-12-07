@@ -66,61 +66,14 @@ jobs:
           go build -trimpath -ldflags="$ldflags" -o build/tailscale.exe   ./cmd/tailscale
           go build -trimpath -ldflags="$ldflags" -o build/tailscaled.exe ./cmd/tailscaled
 
-      - name: Generate install scripts
+      - name: Stage package files
         shell: pwsh
         run: |
-          # install.bat
-          @'
-@echo off
-setlocal
-echo === Tailscale Windows amd64 安装 ===
->nul 2>&1 "%~f0"
-if %errorlevel% neq 0 (
-    echo 错误: 请以管理员身份运行此脚本
-    pause
-    exit /b 1
-)
-tailscaled.exe install-system-daemon
-if %errorlevel% neq 0 (
-    echo 错误: 服务安装失败
-    pause
-    exit /b 1
-)
-net start Tailscale
-echo 安装完成！
-echo 运行: tailscale up  登录 Tailscale
-pause
-'@ | Out-File -FilePath build/install.bat -Encoding UTF8
-
-          # uninstall.bat
-          @'
-@echo off
-setlocal
-net stop Tailscale 2>nul
-tailscaled.exe uninstall-system-daemon
-echo 卸载完成
-pause
-'@ | Out-File -FilePath build/uninstall.bat -Encoding UTF8
-
-          # README.txt
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          Copy-Item scripts/windows/install.bat build/install.bat
+          Copy-Item scripts/windows/uninstall.bat build/uninstall.bat
           $version = "${{ inputs.version }}"
-          @"
-Tailscale Windows amd64 安装说明
-
-版本: $version
-系统要求: Windows 10 或 Windows Server 2016 及以上
-
-安装:
-  1. 以管理员身份双击运行 install.bat
-  2. 运行: tailscale up  登录 Tailscale
-
-卸载:
-  以管理员身份运行 uninstall.bat
-
-兜底方案:
-  如果 wintun.dll 加载失败，使用用户态网络模式:
-  tailscaled.exe --tun=userspace-networking
-"@ | Out-File -FilePath build/README.txt -Encoding UTF8
+          (Get-Content scripts/windows/README.txt -Raw) -replace '@VERSION@', $version | Set-Content -Path build/README.txt -Encoding utf8BOM -NoNewline
 
       - name: Package
         shell: pwsh
