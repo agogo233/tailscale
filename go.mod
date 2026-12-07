@@ -105,12 +105,12 @@ require (
 	github.com/prometheus/common v0.71.0
 	github.com/prometheus/prometheus v0.314.0
 	github.com/robert-nix/ansihtml v1.0.1
-	github.com/safchain/ethtool v0.7.0
+	github.com/safchain/ethtool v0.7.1-0.20260714165709-2499f3b4389e
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/sourcegraph/go-diff v0.9.0
 	github.com/stretchr/testify v1.12.1
 	github.com/studio-b12/gowebdav v0.13.0
-	github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d
+	github.com/tailscale/certstore v0.1.1-0.20261206224942-58eb8532eef2
 	github.com/tailscale/depaware v0.0.0-20260720165112-f20f66241ec6
 	github.com/tailscale/gliderssh v0.3.4-0.20261026144310-31f7cf365d3a
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55
@@ -126,7 +126,7 @@ require (
 	github.com/tailscale/ts-gokrazy v0.0.0-20260630224145-b83088f2e52e
 	github.com/tailscale/web-client-prebuilt v0.0.0-20260917222731-e0ed2d0d0fea
 	github.com/tailscale/wf v0.0.0-20240214030419-6fbb0a674ee6
-	github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889
+	github.com/tailscale/wireguard-go v0.0.0-20261205212735-fa9c992be7d8
 	github.com/tailscale/xnet v0.0.0-20240729143630-8497ac4dab2e
 	github.com/tc-hib/winres v0.3.1
 	github.com/tcnksm/go-httpstat v0.2.0
