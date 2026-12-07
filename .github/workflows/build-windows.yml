@@ -48,9 +48,18 @@ jobs:
         run: |
           $msbuild = "${{ steps.msbuild.outputs.msbuild-path }}"
           Push-Location third_party/wintun
-          & $msbuild api/api.vcxproj /p:Configuration=Release /p:Platform=x64
           & $msbuild setupapihost/setupapihost.vcxproj /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "setupapihost.vcxproj build failed (exit $LASTEXITCODE)" }
+          # Modern Windows SDKs pull winsock2.h into iphlpapi.h; without this
+          # define, windows.h already included winsock.h, causing redefinition
+          # errors (C2375/C2011) in adapter.c. WIN32_LEAN_AND_MEAN keeps
+          # windows.h from including winsock.h.
+          $env:CL = "/DWIN32_LEAN_AND_MEAN"
+          & $msbuild api/api.vcxproj /p:Configuration=Release /p:Platform=x64
+          $apiExit = $LASTEXITCODE
+          Remove-Item Env:\CL -ErrorAction SilentlyContinue
           Pop-Location
+          if ($apiExit -ne 0) { throw "api.vcxproj build failed (exit $apiExit)" }
           if (-not (Test-Path third_party/wintun/Release/amd64/wintun.dll)) {
               throw "wintun.dll build failed: output not found"
           }
