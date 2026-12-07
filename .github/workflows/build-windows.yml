@@ -3,64 +3,136 @@ name: Build Tailscale for Windows amd64
 on:
   workflow_dispatch:
     inputs:
-      version_override:
-        description: '覆盖版本号（可选）'
-        required: false
+      version:
+        description: 'Release version (e.g. 1.106.4)'
+        required: true
         default: ''
-
-env:
-  GOOS: windows
-  GOARCH: amd64
-  CGO_ENABLED: 0
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions: {}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - name: Clean wintun.props.user
+        shell: pwsh
+        run: |
+          if (Test-Path third_party/wintun/wintun.props.user) {
+              Remove-Item third_party/wintun/wintun.props.user
+          }
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-          cache: true
 
-      - name: Generate version
+      - name: Setup MSBuild
+        id: msbuild
+        shell: pwsh
         run: |
-          if [ -n "${{ inputs.version_override }}" ]; then
-            VERSION_SHORT="${{ inputs.version_override }}"
-            VERSION_LONG="${VERSION_SHORT}-$(git rev-parse --short HEAD)"
-            VERSION_GIT_HASH="$(git rev-parse HEAD)"
-          else
-            eval "$(go run ./cmd/mkversion)"
-          fi
-          echo "VERSION_SHORT=${VERSION_SHORT}"  >> $GITHUB_ENV
-          echo "VERSION_LONG=${VERSION_LONG}"    >> $GITHUB_ENV
-          echo "VERSION_GIT_HASH=${VERSION_GIT_HASH}" >> $GITHUB_ENV
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+              -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+              -property InstallationPath
+          if (-not $vs) { throw "vswhere did not find a VS installation" }
+          $msbuild = Join-Path $vs "MSBuild\Current\Bin\msbuild.exe"
+          "msbuild-path=$msbuild" | Out-File $env:GITHUB_OUTPUT
 
-      - name: Cross-compile
+      - name: Build wintun.dll
+        shell: pwsh
         run: |
-          LD_FLAGS="-X tailscale.com/version.longStamp=${VERSION_LONG} \
-                    -X tailscale.com/version.shortStamp=${VERSION_SHORT} \
-                    -X tailscale.com/version.gitCommitStamp=${VERSION_GIT_HASH} \
-                    -w -s"
-          mkdir -p build
-          go build -trimpath -ldflags="$LD_FLAGS" \
-            -o build/tailscale.exe   ./cmd/tailscale
-          go build -trimpath -ldflags="$LD_FLAGS" \
-            -o build/tailscaled.exe ./cmd/tailscaled
+          $msbuild = "${{ steps.msbuild.outputs.msbuild-path }}"
+          Push-Location third_party/wintun
+          & $msbuild api/api.vcxproj /p:Configuration=Release /p:Platform=x64
+          & $msbuild setupapihost/setupapihost.vcxproj /p:Configuration=Release /p:Platform=x64
+          Pop-Location
+          if (-not (Test-Path third_party/wintun/Release/amd64/wintun.dll)) {
+              throw "wintun.dll build failed: output not found"
+          }
+          Write-Host "wintun.dll built: $(Get-Item third_party/wintun/Release/amd64/wintun.dll | Select-Object Length)"
 
-      - name: Package .zip
+      - name: Build tailscale binaries
+        shell: pwsh
         run: |
-          PKG_NAME="tailscale_${VERSION_SHORT}_windows_amd64"
-          mkdir -p "${PKG_NAME}"
-          cp build/tailscale.exe   "${PKG_NAME}/"
-          cp build/tailscaled.exe  "${PKG_NAME}/"
-          zip -r "${PKG_NAME}.zip" "${PKG_NAME}/"
+          $version = "${{ inputs.version }}"
+          $gitHash = (git rev-parse --short HEAD)
+          $ldflags = "-X tailscale.com/version.shortStamp=$version -X tailscale.com/version.longStamp=$version-$gitHash -X tailscale.com/version.gitCommitStamp=$gitHash -w -s"
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          go build -trimpath -ldflags="$ldflags" -o build/tailscale.exe   ./cmd/tailscale
+          go build -trimpath -ldflags="$ldflags" -o build/tailscaled.exe ./cmd/tailscaled
 
-      - name: Upload .zip
+      - name: Generate install scripts
+        shell: pwsh
+        run: |
+          # install.bat
+          @'
+@echo off
+setlocal
+echo === Tailscale Windows amd64 安装 ===
+>nul 2>&1 "%~f0"
+if %errorlevel% neq 0 (
+    echo 错误: 请以管理员身份运行此脚本
+    pause
+    exit /b 1
+)
+tailscaled.exe install-system-daemon
+if %errorlevel% neq 0 (
+    echo 错误: 服务安装失败
+    pause
+    exit /b 1
+)
+net start Tailscale
+echo 安装完成！
+echo 运行: tailscale up  登录 Tailscale
+pause
+'@ | Out-File -FilePath build/install.bat -Encoding UTF8
+
+          # uninstall.bat
+          @'
+@echo off
+setlocal
+net stop Tailscale 2>nul
+tailscaled.exe uninstall-system-daemon
+echo 卸载完成
+pause
+'@ | Out-File -FilePath build/uninstall.bat -Encoding UTF8
+
+          # README.txt
+          $version = "${{ inputs.version }}"
+          @"
+Tailscale Windows amd64 安装说明
+
+版本: $version
+系统要求: Windows 10 或 Windows Server 2016 及以上
+
+安装:
+  1. 以管理员身份双击运行 install.bat
+  2. 运行: tailscale up  登录 Tailscale
+
+卸载:
+  以管理员身份运行 uninstall.bat
+
+兜底方案:
+  如果 wintun.dll 加载失败，使用用户态网络模式:
+  tailscaled.exe --tun=userspace-networking
+"@ | Out-File -FilePath build/README.txt -Encoding UTF8
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item third_party/wintun/Release/amd64/wintun.dll build/
+          $version = "${{ inputs.version }}"
+          $pkg = "tailscale_${version}_windows_amd64"
+          Compress-Archive -Path build/* -DestinationPath "${pkg}.zip"
+          Write-Host "Package: ${pkg}.zip"
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tailscale_windows_amd64
-          path: tailscale_*.zip
+          name: tailscale-${{ inputs.version }}-windows-amd64
+          path: tailscale_${{ inputs.version }}_windows_amd64.zip
