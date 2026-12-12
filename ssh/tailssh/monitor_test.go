@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -475,9 +476,6 @@ func TestMonitorSignal(t *testing.T) {
 // exit is reported when it dies from SIGHUP, not when the monitor reaps
 // it after the SIGKILL grace period.
 func TestMonitorTerminateReportsExitEarly(t *testing.T) {
-	if runtime.GOOS == "openbsd" {
-		t.Skip("exit is reported after the grace period on OpenBSD; see monitor_exits_openbsd.go")
-	}
 	mc := startTestMonitor(t, os.Getuid(), os.Getgid(), testGroups(t))
 	exits := collectExits(mc)
 
@@ -698,4 +696,35 @@ func monitorExe(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return exe
+}
+
+func TestSSHHelperRuntimeEnv(t *testing.T) {
+	t.Run("adds-defaults-when-absent", func(t *testing.T) {
+		got := sshHelperRuntimeEnv([]string{"PATH=/usr/bin", "LANG=C"})
+		want := []string{"PATH=/usr/bin", "LANG=C", "GOMAXPROCS=1", "GODEBUG=disablethp=1"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("replaces-gomaxprocs-and-appends-godebug", func(t *testing.T) {
+		got := sshHelperRuntimeEnv([]string{"GOMAXPROCS=16", "GODEBUG=x509sha1=1", "HOME=/root"})
+		want := []string{"HOME=/root", "GOMAXPROCS=1", "GODEBUG=x509sha1=1,disablethp=1"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("empty-godebug", func(t *testing.T) {
+		got := sshHelperRuntimeEnv([]string{"GODEBUG="})
+		want := []string{"GOMAXPROCS=1", "GODEBUG=disablethp=1"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("nil-base", func(t *testing.T) {
+		got := sshHelperRuntimeEnv(nil)
+		want := []string{"GOMAXPROCS=1", "GODEBUG=disablethp=1"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
 }

@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build (linux && !android) || (darwin && !ios)
+//go:build (linux && !android) || (darwin && !ios) || freebsd || openbsd
 
 // Session-through-the-monitor tests: a real gliderssh session served by
 // a real tailssh conn whose child is spawned by a real ssh-monitor
@@ -60,8 +60,11 @@ const incubFdsDumpMarker = "INCUB-FDS-DUMP"
 // monitor requires and rewrites to its spawn-bound identity. The values
 // are placeholders; the monitor overwrites them, so these test children
 // need not carry the real connection identity.
+//
+// The argv is a "/bin/sh -c" command. Its $0 is set to "sh" ahead of the
+// flags, since FreeBSD's sh rejects a $0 that begins with "--".
 func incubatorChildArgv(argv []string) []string {
-	return append(slices.Clone(argv),
+	return append(slices.Clone(argv), "sh",
 		"--uid=1", "--gid=1", "--groups=1", "--local-user=test-user")
 }
 
@@ -113,10 +116,13 @@ func TestSSHIncubatorHelperProcess(t *testing.T) {
 // self-exec helper tests and returns nothing. Cleanup restores both.
 func monitorSessionSeams(t *testing.T) {
 	t.Helper()
-	oldMon, oldInc := monitorSpawnPrefix, incubatorSpawnPrefix
+	oldMon, oldInc, oldSpawner := monitorSpawnPrefix, incubatorSpawnPrefix, fwdSpawnerSpawnPrefix
 	monitorSpawnPrefix = testMonitorPrefix
 	incubatorSpawnPrefix = testIncubatorPrefix
-	t.Cleanup(func() { monitorSpawnPrefix, incubatorSpawnPrefix = oldMon, oldInc })
+	fwdSpawnerSpawnPrefix = testFwdSpawnerPrefix
+	t.Cleanup(func() {
+		monitorSpawnPrefix, incubatorSpawnPrefix, fwdSpawnerSpawnPrefix = oldMon, oldInc, oldSpawner
+	})
 }
 
 // newMonitorSessionServer is newMonitorSessionServerFor with the
@@ -202,6 +208,7 @@ func newMonitorSessionServerFor(
 	// Tear the conn's monitor down with the conn (HandleConn is driven
 	// directly below, so HandleSSHConn's teardown does not run).
 	t.Cleanup(sc.closeConnMonitor)
+	t.Cleanup(srv.closeFwdSpawner)
 
 	sc.insecureSkipTailscaleAuth = true
 

@@ -5630,6 +5630,15 @@ func (b *LocalBackend) checkEditPrefsAccessLocked(actor ipnauth.Actor, prefs ipn
 		errs = append(errs, errors.New("Tailscale SSH server administratively disabled"))
 	}
 
+	// On Windows, any local user who owns the current profile has LocalAPI
+	// write access, so require an elevated admin to turn on the SSH server,
+	// which can log in as other local users.
+	if mp.RunSSHSet && mp.RunSSH && !prefs.RunSSH() &&
+		envknob.GOOS() == "windows" &&
+		!ipnauth.IsTailscaled(actor) && !actor.IsLocalAdmin("") {
+		errs = append(errs, errors.New("enabling the Tailscale SSH server requires a local administrator"))
+	}
+
 	// Check if the user is allowed to disconnect Tailscale.
 	if mp.WantRunningSet && !mp.WantRunning && b.pm.CurrentPrefs().WantRunning() {
 		if err := actor.CheckProfileAccess(b.pm.CurrentProfile(), ipnauth.Disconnect, b.extHost.AuditLogger()); err != nil {
@@ -7563,7 +7572,10 @@ func (b *LocalBackend) setExposeRemoteWebClientAtomicBoolLocked(prefs ipn.PrefsV
 		return
 	}
 	shouldExpose := prefs.Valid() && prefs.RunWebClient()
-	b.exposeRemoteWebClientAtomicBool.Store(shouldExpose)
+	wasExposed := b.exposeRemoteWebClientAtomicBool.Swap(shouldExpose)
+	if wasExposed && !shouldExpose {
+		b.closeWebClientListenersLocked()
+	}
 }
 
 // ShouldHandleViaIP reports whether ip is an IPv6 address in the
