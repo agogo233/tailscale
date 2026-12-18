@@ -482,8 +482,12 @@ var crashOnUnexpected = RegisterOptBool("TS_DEBUG_CRASH_ON_UNEXPECTED")
 
 // NoLogsNoSupport reports whether the client's opted out of log uploads and
 // technical support.
+//
+// Log uploads are disabled by default in this fork. Set TS_ENABLE_LOGS=true
+// to opt back in to the upstream behavior of uploading logs to Tailscale's
+// log server. An explicit TS_NO_LOGS_NO_SUPPORT=true always takes precedence.
 func NoLogsNoSupport() bool {
-	return Bool("TS_NO_LOGS_NO_SUPPORT")
+	return Bool("TS_NO_LOGS_NO_SUPPORT") || !Bool("TS_ENABLE_LOGS")
 }
 
 var allowRemoteUpdate = RegisterBool("TS_ALLOW_ADMIN_CONSOLE_REMOTE_UPDATE")

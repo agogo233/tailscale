@@ -33,6 +33,12 @@ func fieldsOf(t reflect.Type) (fields []string) {
 	return
 }
 
+func TestNewPrefsDefaults(t *testing.T) {
+	if NewPrefs().AutoUpdate.Check {
+		t.Error("NewPrefs().AutoUpdate.Check = true; want false")
+	}
+}
+
 func TestPrefsEqual(t *testing.T) {
 	tstest.PanicOnLog()
 

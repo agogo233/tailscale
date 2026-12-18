@@ -713,7 +713,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 				NetfilterMode:       preftype.NetfilterOn,
 				CorpDNS:             true,
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -730,7 +730,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 				NoStatefulFiltering: "true",
 				NetfilterMode:       preftype.NetfilterOn,
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -748,7 +748,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 				NoStatefulFiltering: "true",
 				NetfilterMode:       preftype.NetfilterOn,
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -814,7 +814,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 				NoStatefulFiltering: "true",
 				NetfilterMode:       preftype.NetfilterOn,
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -830,7 +830,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 				NoStatefulFiltering: "true",
 				NetfilterMode:       preftype.NetfilterOn,
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -885,7 +885,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 				NoSNAT:              true,
 				NoStatefulFiltering: "true",
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -902,7 +902,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 				NoSNAT:              true,
 				NoStatefulFiltering: "true",
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -921,7 +921,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 					netip.MustParsePrefix("fd7a:115c:a1e0:b1a::bb:10.0.0.0/112"),
 				},
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},
@@ -940,7 +940,7 @@ func TestPrefsFromUpArgs(t *testing.T) {
 					netip.MustParsePrefix("fd7a:115c:a1e0:b1a::aabb:10.0.0.0/112"),
 				},
 				AutoUpdate: ipn.AutoUpdatePrefs{
-					Check: true,
+					Check: false,
 				},
 			},
 		},

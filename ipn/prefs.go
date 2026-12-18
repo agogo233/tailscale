@@ -782,7 +782,7 @@ func NewPrefs() *Prefs {
 		NetfilterMode:       preftype.NetfilterOn,
 		NoStatefulFiltering: opt.NewBool(true),
 		AutoUpdate: AutoUpdatePrefs{
-			Check: true,
+			Check: false,
 			Apply: opt.Bool("unset"),
 		},
 	}

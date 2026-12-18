@@ -2243,7 +2243,7 @@ func (b *LocalBackend) setControlClientStatusNetmapLocked(c controlclient.Client
 		b.updateFilterLocked(prefs)
 
 		if envknob.NoLogsNoSupport() && st.NetMap.HasCap(nodecap.DataPlaneAuditLogs) {
-			msg := "tailnet requires logging to be enabled. Remove --no-logs-no-support from tailscaled command line."
+			msg := "tailnet requires logging to be enabled. Set TS_ENABLE_LOGS=true when starting tailscaled (and remove --no-logs-no-support if set)."
 			b.health.SetLocalLogConfigHealth(errors.New(msg))
 			prefs := prefs.AsStruct()
 			prefs.WantRunning = false

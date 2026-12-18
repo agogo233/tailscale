@@ -154,7 +154,9 @@ func main() {
 	// Read before the log upload tee below, which lowers the logger's level to debug.
 	logLevel := zlog.Level()
 
-	// Operator log uploads can be opted-out using the "TS_NO_LOGS_NO_SUPPORT" environment variable.
+	// Operator log uploads are disabled by default in this fork. Set
+	// TS_ENABLE_LOGS=true to opt in to log uploads (unless
+	// TS_NO_LOGS_NO_SUPPORT=true is also set).
 	if !envknob.NoLogsNoSupport() {
 		zlog = zlog.WithOptions(zap.WrapCore(func(core zapcore.Core) zapcore.Core {
 			return wrapZapCore(core, s.LogtailWriter())
