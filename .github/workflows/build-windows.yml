@@ -54,6 +54,7 @@ jobs:
         run: |
           Copy-Item scripts/windows/install.bat build/install.bat
           Copy-Item scripts/windows/uninstall.bat build/uninstall.bat
+          Copy-Item scripts/windows/portable.bat build/portable.bat
           $version = "${{ inputs.version }}"
           (Get-Content scripts/windows/README.txt -Raw) -replace '@VERSION@', $version | Set-Content -Path build/README.txt -Encoding utf8BOM -NoNewline
 
