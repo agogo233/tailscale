@@ -3,9 +3,9 @@ name: Build Tailscale for Windows amd64
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Release version (e.g. 1.106.4)'
-        required: true
+      version_override:
+        description: '覆盖版本号（可选，留空则自动从 git 生成）'
+        required: false
         default: ''
 
 jobs:
@@ -18,18 +18,37 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
+      - name: Generate version
+        shell: pwsh
+        run: |
+          $override = "${{ inputs.version_override }}"
+          if ($override -ne "") {
+            if ($override -match '[^0-9A-Za-z._-]') { throw "版本号仅允许字母、数字、点、下划线、连字符" }
+            $gitHash = git rev-parse HEAD
+            $short = $override
+            $long = "$short-$(git rev-parse --short HEAD)"
+            "VERSION_SHORT=$short" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "VERSION_LONG=$long" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "VERSION_GIT_HASH=$gitHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            go run ./cmd/mkversion | ForEach-Object {
+              if ($_ -match '^(VERSION_[A-Z0-9_]+)="(.*)"$') {
+                "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              }
+            }
+          }
+
       - name: Build tailscale binaries
         shell: pwsh
         run: |
-          $version = "${{ inputs.version }}"
-          $gitHash = (git rev-parse --short HEAD)
-          $ldflags = "-X tailscale.com/version.shortStamp=$version -X tailscale.com/version.longStamp=$version-$gitHash -X tailscale.com/version.gitCommitStamp=$gitHash -w -s"
+          $ldflags = "-X tailscale.com/version.shortStamp=$env:VERSION_SHORT -X tailscale.com/version.longStamp=$env:VERSION_LONG -X tailscale.com/version.gitCommitStamp=$env:VERSION_GIT_HASH -w -s"
           New-Item -ItemType Directory -Force -Path build | Out-Null
           go build -trimpath -ldflags="$ldflags" -o build/tailscale.exe   ./cmd/tailscale
           go build -trimpath -ldflags="$ldflags" -o build/tailscaled.exe ./cmd/tailscaled
@@ -55,13 +74,13 @@ jobs:
           Copy-Item scripts/windows/install.bat build/install.bat
           Copy-Item scripts/windows/uninstall.bat build/uninstall.bat
           Copy-Item scripts/windows/portable.bat build/portable.bat
-          $version = "${{ inputs.version }}"
+          $version = $env:VERSION_SHORT
           (Get-Content scripts/windows/README.txt -Raw) -replace '@VERSION@', $version | Set-Content -Path build/README.txt -Encoding utf8BOM -NoNewline
 
       - name: Package
         shell: pwsh
         run: |
-          $version = "${{ inputs.version }}"
+          $version = $env:VERSION_SHORT
           $pkg = "tailscale_${version}_windows_amd64"
           Compress-Archive -Path build/* -DestinationPath "${pkg}.zip"
           Write-Host "Package: ${pkg}.zip"
@@ -69,5 +88,5 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tailscale-${{ inputs.version }}-windows-amd64
-          path: tailscale_${{ inputs.version }}_windows_amd64.zip
+          name: tailscale-${{ env.VERSION_SHORT }}-windows-amd64
+          path: tailscale_${{ env.VERSION_SHORT }}_windows_amd64.zip
