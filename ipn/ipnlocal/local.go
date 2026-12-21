@@ -373,6 +373,10 @@ type LocalBackend struct {
 	// before acquiring b.mu. This is used during shutdown to avoid deadlocks.
 	ignoreControlClientUpdates atomic.Bool
 
+	// machineKeySet holds additional machine keys advertised to control.
+	// It is zero if unavailable.
+	machineKeySet key.SetPrivate
+
 	machinePrivKey key.MachinePrivate
 	tka            *tkaState // TODO(nickkhyl): move to nodeBackend
 	state          ipn.State // TODO(nickkhyl): move to nodeBackend
@@ -1698,6 +1702,7 @@ func (b *LocalBackend) populatePeerStatusLocked(sb *ipnstate.StatusBuilder) {
 	exitNodeID := b.pm.CurrentPrefs().ExitNodeID()
 	blankHostinfo := new(tailcfg.Hostinfo).View()
 	lastProtocols := cn.PeerLastProtocols()
+	setPeerStatusHooks := b.extHost.Hooks().SetPeerStatus
 	for _, p := range cn.Peers() {
 		tailscaleIPs := make([]netip.Addr, 0, p.Addresses().Len())
 		for i := range p.Addresses().Len() {
@@ -1710,45 +1715,44 @@ func (b *LocalBackend) populatePeerStatusLocked(sb *ipnstate.StatusBuilder) {
 		if !hostinfo.Valid() {
 			hostinfo = blankHostinfo
 		}
-		ps := &ipnstate.PeerStatus{
-			InNetworkMap:    true,
-			UserID:          p.User(),
-			AltSharerUserID: p.Sharer(),
-			TailscaleIPs:    tailscaleIPs,
-			HostName:        hostinfo.Hostname(),
-			DNSName:         p.Name(),
-			OS:              hostinfo.OS(),
-			LastSeen:        p.LastSeen().Get(),
-			Online:          p.Online().Get(),
-			ShareeNode:      hostinfo.ShareeNode(),
-			ExitNode:        p.StableID() != "" && p.StableID() == exitNodeID,
-			SSH_HostKeys:    hostinfo.SSH_HostKeys().AsSlice(),
-			Location:        hostinfo.Location().AsStruct(),
-			Capabilities:    p.Capabilities().AsSlice(),
-			Protocol:        b.peerWGState[p.StableID()].Protocol,
-		}
-		// The current session comes first, so that LastProtocol
-		// is never empty while Protocol is set.
-		ps.LastProtocol = cmp.Or(ps.Protocol, lastProtocols[p.Key()])
-		for _, f := range b.extHost.Hooks().SetPeerStatus {
-			f(ps, p, cn)
-		}
-		if cm := p.CapMap(); cm.Len() > 0 {
-			ps.CapMap = make(tailcfg.NodeCapMap, cm.Len())
-			for k, v := range cm.All() {
-				ps.CapMap[k] = v.AsSlice()
+		sb.MutatePeerStatus(p.Key(), func(ps *ipnstate.PeerStatus) {
+			ps.InNetworkMap = true
+			ps.UserID = p.User()
+			ps.AltSharerUserID = p.Sharer()
+			ps.TailscaleIPs = tailscaleIPs
+			ps.HostName = hostinfo.Hostname()
+			ps.DNSName = p.Name()
+			ps.OS = hostinfo.OS()
+			ps.LastSeen = p.LastSeen().Get()
+			ps.Online = p.Online().Get()
+			ps.ShareeNode = hostinfo.ShareeNode()
+			ps.ExitNode = p.StableID() != "" && p.StableID() == exitNodeID
+			ps.SSH_HostKeys = hostinfo.SSH_HostKeys().AsSlice()
+			ps.Location = hostinfo.Location().AsStruct()
+			ps.Capabilities = p.Capabilities().AsSlice()
+			ps.Protocol = b.peerWGState[p.StableID()].Protocol
+			// The current session comes first, so that LastProtocol
+			// is never empty while Protocol is set.
+			ps.LastProtocol = cmp.Or(ps.Protocol, lastProtocols[p.Key()])
+			for _, f := range setPeerStatusHooks {
+				f(ps, p, cn)
 			}
-		}
-		peerStatusFromNode(ps, p)
+			if cm := p.CapMap(); cm.Len() > 0 {
+				ps.CapMap = make(tailcfg.NodeCapMap, cm.Len())
+				for k, v := range cm.All() {
+					ps.CapMap[k] = v.AsSlice()
+				}
+			}
+			peerStatusFromNode(ps, p)
 
-		p4, p6 := peerAPIPorts(p)
-		if u := peerAPIURL(nodeIP(p, netip.Addr.Is4), p4); u != "" {
-			ps.PeerAPIURL = append(ps.PeerAPIURL, u)
-		}
-		if u := peerAPIURL(nodeIP(p, netip.Addr.Is6), p6); u != "" {
-			ps.PeerAPIURL = append(ps.PeerAPIURL, u)
-		}
-		sb.AddPeer(p.Key(), ps)
+			p4, p6 := peerAPIPorts(p)
+			if u := peerAPIURL(nodeIP(p, netip.Addr.Is4), p4); u != "" {
+				ps.PeerAPIURL = append(ps.PeerAPIURL, u)
+			}
+			if u := peerAPIURL(nodeIP(p, netip.Addr.Is6), p6); u != "" {
+				ps.PeerAPIURL = append(ps.PeerAPIURL, u)
+			}
+		})
 	}
 }
 
@@ -2304,10 +2308,9 @@ func (b *LocalBackend) setControlClientStatusNetmapLocked(c controlclient.Client
 		}
 		if b.hasPeerChangeWatcherLocked() {
 			notify.UserProfiles = st.NetMap.UserProfiles
-			notify.PeersChanged = make([]*tailcfg.Node, 0, len(st.NetMap.Peers))
+			notify.PeersChanged = slices.Clone(st.NetMap.Peers)
 			cur := make(set.Set[tailcfg.NodeID], len(st.NetMap.Peers))
 			for _, p := range st.NetMap.Peers {
-				notify.PeersChanged = append(notify.PeersChanged, p.AsStruct())
 				cur.Add(p.ID())
 			}
 			// Watchers upsert PeersChanged, so a peer absent from a full
@@ -2853,7 +2856,7 @@ func (b *LocalBackend) UpdateNetmapDelta(muts []netmap.NodeMutation) (handled bo
 		for _, m := range muts {
 			switch m := m.(type) {
 			case netmap.NodeMutationUpsert:
-				notify.PeersChanged = append(notify.PeersChanged, m.Node.AsStruct())
+				notify.PeersChanged = append(notify.PeersChanged, m.Node)
 			case netmap.NodeMutationRemove:
 				notify.PeersRemoved = append(notify.PeersRemoved, m.NodeIDBeingMutated())
 			}
@@ -3568,6 +3571,7 @@ func (b *LocalBackend) startLocked(opts ipn.Options) error {
 	// but it won't take effect until the next Start.
 	cc, err := b.getNewControlClientFuncLocked()(controlclient.Options{
 		GetMachinePrivateKey: b.createGetMachinePrivateKeyFunc(),
+		GetMachineKeySet:     b.createGetMachineKeySetFunc(),
 		Logf:                 logger.WithPrefix(b.logf, "control: "),
 		Persist:              *persistv,
 		ServerURL:            serverURL,
@@ -3830,6 +3834,8 @@ func (b *LocalBackend) updateFilterLocked(prefs ipn.PrefsView) {
 		return
 	}
 
+	defer b.notifyPacketFilterChangeLocked()
+
 	if !haveNetmap {
 		b.logf("[v1] netmap packet filter: (not ready yet)")
 		noneFilter := filter.NewAllowNone(b.logf, logNets)
@@ -3856,6 +3862,17 @@ func (b *LocalBackend) updateFilterLocked(prefs ipn.PrefsView) {
 
 	if b.sshServer != nil {
 		b.goTracker.Go(b.sshServer.OnPolicyChange)
+	}
+}
+
+// notifyPacketFilterChangeLocked informs extensions holding filter-derived state,
+// like [ipnext.NodeBackend.PeerCaps], that it is now out of date. Called synchronously so that
+// a callback observes the filter changes in the order they were installed.
+//
+// b.mu must be held.
+func (b *LocalBackend) notifyPacketFilterChangeLocked() {
+	for _, f := range b.extHost.Hooks().OnPacketFilterChange {
+		f()
 	}
 }
 
@@ -4684,7 +4701,7 @@ func (b *LocalBackend) notifyForSessionLocked(sess *watchSession, n *ipn.Notify)
 			if !ok {
 				continue
 			}
-			nCopy.PeersChanged = append(nCopy.PeersChanged, nv.AsStruct())
+			nCopy.PeersChanged = append(nCopy.PeersChanged, nv)
 		}
 	}
 	if stripPatches {
@@ -4949,6 +4966,7 @@ func (b *LocalBackend) createGetMachinePrivateKeyFunc() func() (key.MachinePriva
 func (b *LocalBackend) initMachineKeyLocked() (err error) {
 	if !b.machinePrivKey.IsZero() {
 		// Already set.
+		b.initMachineKeySetLocked()
 		return nil
 	}
 
@@ -4960,6 +4978,7 @@ func (b *LocalBackend) initMachineKeyLocked() (err error) {
 		if b.machinePrivKey.IsZero() {
 			return fmt.Errorf("invalid zero key stored in %v key of %v", ipn.MachineKeyStateKey, b.store)
 		}
+		b.initMachineKeySetLocked()
 		return nil
 	}
 	if err != ipn.ErrStateNotExist {
@@ -4979,7 +4998,78 @@ func (b *LocalBackend) initMachineKeyLocked() (err error) {
 	}
 
 	b.logf("machine key written to store")
+
+	// A new machine key always gets a new key set, replacing any stale
+	// set left behind from a previous machine key.
+	b.machineKeySet = key.SetPrivate{}
+	b.saveMachineKeySetLocked(key.NewSetPrivate())
 	return nil
+}
+
+// initMachineKeySetLocked loads b.machineKeySet from the store, generating
+// and storing any missing keys.
+//
+// The key set is optional, so errors are logged rather than returned,
+// leaving b.machineKeySet as whatever was last loaded from the store,
+// or zero.
+//
+// b.mu must be held.
+func (b *LocalBackend) initMachineKeySetLocked() {
+	if !b.machineKeySet.IsZero() {
+		// Already set.
+		return
+	}
+	var ks key.SetPrivate
+	j, err := b.store.ReadState(ipn.MachineKeySetStateKey)
+	switch {
+	case err == nil && len(j) > 0:
+		if err := ks.UnmarshalJSON(j); err != nil {
+			// Don't replace the stored keys: the control plane may
+			// have already bound them to the machine key.
+			b.logf("invalid machine key set in %v key of %v: %v", ipn.MachineKeySetStateKey, b.store, err)
+			return
+		}
+	case err != nil && err != ipn.ErrStateNotExist:
+		b.logf("error reading %v key of %v: %v", ipn.MachineKeySetStateKey, b.store, err)
+		return
+	}
+	b.machineKeySet = ks
+	if full, changed := ks.WithMissingGenerated(); changed {
+		b.logf("generated new machine key set keys")
+		b.saveMachineKeySetLocked(full)
+	}
+}
+
+// saveMachineKeySetLocked writes ks to the store and, only if that
+// succeeds, makes it b.machineKeySet.
+//
+// On failure, b.machineKeySet is left unchanged: keys must never be
+// advertised to control without first being persisted, because control
+// may bind them to the machine key, and a restart that lost them would
+// then be unable to present them again.
+//
+// b.mu must be held.
+func (b *LocalBackend) saveMachineKeySetLocked(ks key.SetPrivate) {
+	j, err := ks.MarshalJSON()
+	if err == nil {
+		err = ipn.WriteState(b.store, ipn.MachineKeySetStateKey, j)
+	}
+	if err != nil {
+		b.logf("failed to write machine key set to %v; not advertising new keys to control: %v", b.store, err)
+		return
+	}
+	b.machineKeySet = ks
+}
+
+// createGetMachineKeySetFunc returns the func used by the control client
+// to get the machine key set. The set is populated when the machine key
+// is initialized by [LocalBackend.initMachineKeyLocked].
+func (b *LocalBackend) createGetMachineKeySetFunc() func() key.SetPrivate {
+	return func() key.SetPrivate {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.machineKeySet
+	}
 }
 
 // clearMachineKeyLocked is called to clear the persisted and in-memory
@@ -4992,6 +5082,10 @@ func (b *LocalBackend) clearMachineKeyLocked() error {
 		return err
 	}
 	b.machinePrivKey = key.MachinePrivate{}
+	if err := ipn.WriteState(b.store, ipn.MachineKeySetStateKey, nil); err != nil {
+		b.logf("error clearing machine key set: %v", err)
+	}
+	b.machineKeySet = key.SetPrivate{}
 	b.logf("machine key cleared")
 	return nil
 }
@@ -9141,14 +9235,23 @@ func (b *LocalBackend) ListProfiles() []ipn.LoginProfileView {
 // has the side effect of removing all profiles and reseting preferences. The
 // backend is left with a new profile, ready for StartLoginInterative to be
 // called to register it as new node.
+//
+// Unlike other control client resets, ResetAuth waits for the previous control
+// client to fully shut down before clearing the machine key, so an in-flight
+// login on the old client can't pair its cached old machine key with the newly
+// generated machine key set. ResetAuth is rarely used (only from the macOS,
+// iOS, and Windows GUIs to remove all accounts), so the extra latency is fine.
 func (b *LocalBackend) ResetAuth() error {
 	b.mu.Lock()
+	// Loop in case a new control client was started while b.mu was released.
+	for b.cc != nil {
+		prevCC := b.resetControlClientLocked()
+		b.mu.Unlock()
+		prevCC.Shutdown() // without b.mu; the old client's goroutines may need it
+		b.mu.Lock()
+	}
 	defer b.mu.Unlock()
 
-	if prevCC := b.resetControlClientLocked(); prevCC != nil {
-		// Shutdown outside of b.mu to avoid deadlocks.
-		b.goTracker.Go(prevCC.Shutdown)
-	}
 	if err := b.clearMachineKeyLocked(); err != nil {
 		return err
 	}
