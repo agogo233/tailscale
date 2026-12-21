@@ -27,6 +27,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/cmd/tsconnect/termwriter"
 	"tailscale.com/control/controlclient"
+	"tailscale.com/envknob"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnauth"
 	"tailscale.com/ipn/ipnlocal"
@@ -88,19 +89,21 @@ func newIPN(jsConfig js.Value) map[string]any {
 		hostname = generateHostname()
 	}
 
-	lpc := getOrCreateLogPolicyConfig(store)
-	c := logtail.Config{
-		Collection: lpc.Collection,
-		PrivateID:  lpc.PrivateID,
+	logf := log.Printf
+	if !envknob.NoLogsNoSupport() {
+		lpc := getOrCreateLogPolicyConfig(store)
+		c := logtail.Config{
+			Collection: lpc.Collection,
+			PrivateID:  lpc.PrivateID,
 
-		// Compressed requests set HTTP headers that are not supported by the
-		// no-cors fetching mode:
-		CompressLogs: false,
+			// Compressed requests set HTTP headers that are not supported by the
+			// no-cors fetching mode:
+			CompressLogs: false,
 
-		HTTPC: &http.Client{Transport: &noCORSTransport{http.DefaultTransport}},
+			HTTPC: &http.Client{Transport: &noCORSTransport{http.DefaultTransport}},
+		}
+		logf = logtail.NewLogger(c, log.Printf).Logf
 	}
-	logtail := logtail.NewLogger(c, log.Printf)
-	logf := logtail.Logf
 
 	sys := tsd.NewSystem()
 	sys.Set(store)

@@ -706,6 +706,14 @@ func (pm *profileManager) loadSavedPrefs(k ipn.StateKey) (ipn.PrefsView, error) 
 		ipn.IsLoginServerSynonym(savedPrefs.ControlURL) {
 		savedPrefs.ControlURL = ""
 	}
+	// This fork defaults to not checking for updates. Any saved
+	// preferences from an older version of the upstream client may still
+	// have AutoUpdate.Check set to true, which would otherwise re-enable
+	// update checks after an upgrade. Force it off on load. Note that
+	// AutoUpdate.Apply (background auto-apply) is left untouched here: it
+	// may still be enabled by an explicit tailnet default or system
+	// policy, but Check remains off in this fork.
+	savedPrefs.AutoUpdate.Check = false
 	// Before
 	// https://github.com/tailscale/tailscale/pull/11814/commits/1613b18f8280c2bce786980532d012c9f0454fa2#diff-314ba0d799f70c8998940903efb541e511f352b39a9eeeae8d475c921d66c2ac
 	// prefs could set AutoUpdate.Apply=true via EditPrefs or tailnet

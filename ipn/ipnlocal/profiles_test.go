@@ -1189,6 +1189,44 @@ func (k *failingHardwareAttestationKey) UnmarshalJSON([]byte) error {
 	return errors.New("failed to unmarshal attestation key!")
 }
 
+func TestLoadSavedPrefsForcesUpdateCheckOff(t *testing.T) {
+	store := new(mem.Store)
+	pm, err := newProfileManagerWithGOOS(store, t.Logf, health.NewTracker(eventbustest.NewBus(t)), "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		json string
+	}{
+		{
+			name: "check-only",
+			json: `{"AutoUpdate": {"Check": true}}`,
+		},
+		{
+			// Apply may be set by an explicit tailnet default or system
+			// policy; Check must still be forced off on load.
+			name: "check-and-apply",
+			json: `{"AutoUpdate": {"Check": true, "Apply": true}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sk := ipn.StateKey(t.Name())
+			if err := pm.store.WriteState(sk, []byte(tt.json)); err != nil {
+				t.Fatal(err)
+			}
+			prefs, err := pm.loadSavedPrefs(sk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prefs.AutoUpdate().Check {
+				t.Errorf("AutoUpdate.Check = true after loading saved prefs, want false")
+			}
+		})
+	}
+}
+
 func TestDeleteProfileClearsState(t *testing.T) {
 	store := new(mem.Store)
 

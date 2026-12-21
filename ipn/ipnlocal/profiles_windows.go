@@ -69,6 +69,9 @@ func (pm *profileManager) loadLegacyPrefs(uid ipn.WindowsUserID) (string, ipn.Pr
 	}
 
 	prefs.ControlURL = policy.SelectControlURL(defaultPrefs.ControlURL(), prefs.ControlURL)
+	// This fork defaults to not checking for updates; a legacy prefs file
+	// from an older upstream client may still have AutoUpdate.Check set.
+	prefs.AutoUpdate.Check = false
 
 	pm.logf("migrating Windows profile to new format")
 	return migrationSentinel, prefs.View(), nil
