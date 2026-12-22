@@ -52,6 +52,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path build | Out-Null
           go build -trimpath -ldflags="$ldflags" -o build/tailscale.exe   ./cmd/tailscale
           go build -trimpath -ldflags="$ldflags" -o build/tailscaled.exe ./cmd/tailscaled
+          # portable-tray is a GUI-subsystem binary (no console window).
+          go build -trimpath -ldflags="$ldflags -H=windowsgui" -o build/portable-tray.exe ./cmd/portable-tray
+          if (-not (Test-Path build/portable-tray.exe) -or (Get-Item build/portable-tray.exe).Length -eq 0) { throw "portable-tray.exe was not built" }
 
       - name: Download wintun.dll
         shell: pwsh
@@ -74,6 +77,7 @@ jobs:
           Copy-Item scripts/windows/install.bat build/install.bat
           Copy-Item scripts/windows/uninstall.bat build/uninstall.bat
           Copy-Item scripts/windows/portable.bat build/portable.bat
+          Copy-Item scripts/windows/portable-gui.bat build/portable-gui.bat
           $version = $env:VERSION_SHORT
           (Get-Content scripts/windows/README.txt -Raw) -replace '@VERSION@', $version | Set-Content -Path build/README.txt -Encoding utf8BOM -NoNewline
 

@@ -3,10 +3,11 @@ Tailscale Windows amd64 便携版说明
 版本: @VERSION@
 系统要求: Windows 10 x64 / Windows Server 2016 x64 及以上
 
-同一份压缩包提供两种使用方式，二选一，不能同时运行:
+同一份压缩包提供三种使用方式，三选一，不能同时运行:
 
   方案 A: 服务模式 (长期使用; 开机自动启动)
   方案 B: 便携模式 (随开随用; 关窗即停; 停止后可整体移动目录)
+  方案 C: 便携图形模式 (托盘图标 + 浏览器界面; 后台运行无窗口)
 
 方案 A: 服务模式
   1. 解压整个目录（保持目录完整，不要只拷贝其中个别文件）
@@ -47,6 +48,26 @@ Tailscale Windows amd64 便携版说明
 两种模式切换:
   - 服务模式 -> 便携模式: 先以管理员身份运行 uninstall.bat，再运行 portable.bat
   - 便携模式 -> 服务模式: 先 ".\tailscale.exe down" 并关闭窗口，再运行 install.bat
+
+方案 C: 便携图形模式 (托盘 + 浏览器)
+  1. 解压到可写目录（不要放在 Program Files、只读介质或公共可写目录）
+  2. 以管理员身份运行 portable-gui.bat
+     - 默认使用 wintun 虚拟网卡（需要同目录的 wintun.dll）
+     - 或运行 portable-gui.bat userspace 改用用户态网络
+     - 可选第二个参数指定 Web 端口: portable-gui.bat userspace 9089
+  3. 启动后:
+     - 无任何控制台窗口常驻; tailscaled 在后台运行
+     - 系统托盘出现 Tailscale 图标（连接/断开/出口节点/复制 IP）
+     - 浏览器自动打开 http://localhost:9088 登录页
+  4. 首次使用: 在 Web 页面填写 Headscale 控制服务器 URL 并完成登录
+  5. 完全退出: 托盘图标右键 -> Quit
+     - 自动断开连接并停止 tailscaled
+  - 节点身份与配置保存在本目录 state\ 下，与方案 B 共享同一份身份
+  - 与方案 B 不可同时运行
+  - 日志: state\portable-tray.log（助手）、state\tailscaled.log（守护进程）
+  - 若 portable-tray 被强制终止，tailscaled 可能残留; 下次运行
+    portable-gui.bat 会自动检测并清理本目录的残留进程
+  - Web 界面仅支持登录和状态查看; 连接/断开/出口节点管理请用托盘菜单
 
 其他说明:
   - tailscale 命令无需管理员提权，任何本地用户均可运行
