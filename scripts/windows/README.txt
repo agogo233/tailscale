@@ -38,15 +38,18 @@ Tailscale Windows amd64 便携版说明
   - 节点身份与配置保存在本目录 state\ 下，停止后可在同一台电脑上整体移动目录
   - 不注册服务，不会开机自动启动
   - 首次使用需重新登录；与服务模式的身份相互独立
+    （可用 migrate-official.bat 复用官方客户端登录状态，见下文）
   - 退出前先运行 ".\tailscale.exe down" 再关闭窗口，避免残留网络设置
   - 清理: 先 down 并关窗，再删除本目录 state\ 文件夹
     （删除后将丢失节点身份，下次需重新登录）
-  - 若本机已安装 Tailscale 服务，portable.bat 会拒绝启动；先卸载服务
-  - 若服务模式因 wintun 无法启动，可先卸载服务，再用 portable.bat userspace
-    （需重新登录）
+  - 若本机已安装 Tailscale 服务且正在运行、或启动类型未禁用，portable.bat
+    会拒绝启动；先停止并禁用服务自启（保留官方安装，见下文），或运行 uninstall.bat
+  - 若服务模式因 wintun 无法启动，可先停止并禁用服务自启，再用
+    portable.bat userspace（需重新登录）
 
-两种模式切换:
+模式切换:
   - 服务模式 -> 便携模式: 先以管理员身份运行 uninstall.bat，再运行 portable.bat
+    （也可保留安装: 停止并禁用服务自启后直接运行便携版，见下文迁移说明）
   - 便携模式 -> 服务模式: 先 ".\tailscale.exe down" 并关闭窗口，再运行 install.bat
 
 方案 C: 便携图形模式 (托盘 + 浏览器)
@@ -67,7 +70,34 @@ Tailscale Windows amd64 便携版说明
   - 日志: state\portable-tray.log（助手）、state\tailscaled.log（守护进程）
   - 若 portable-tray 被强制终止，tailscaled 可能残留; 下次运行
     portable-gui.bat 会自动检测并清理本目录的残留进程
+  - 若本机已安装 Tailscale 服务且正在运行、或启动类型未禁用，
+    portable-gui.bat 会拒绝启动；先停止并禁用服务自启（保留官方安装，见下文），
+    或运行 uninstall.bat
   - Web 界面仅支持登录和状态查看; 连接/断开/出口节点管理请用托盘菜单
+
+复用官方 Windows 客户端登录状态 (保留官方安装):
+  1. 确认官方客户端已登录至少一次
+     （状态文件: %ProgramData%\Tailscale\server-state.conf）
+  2. 退出官方托盘程序（tailscale-ipn.exe），以管理员身份运行 migrate-official.bat
+     - 停止官方 "Tailscale" 服务并禁用其开机自启（不卸载官方客户端）
+     - 若便携 state\tailscaled.state 已存在且无 tailscaled.state.bak，
+       先备份为 tailscaled.state.bak
+     - 复制官方状态到本目录 state\tailscaled.state
+  3. 运行 portable-gui.bat 或 portable.bat，直接沿用官方登录身份
+  注意:
+  - 官方服务与便携模式不能同时运行（会争用本地管道，且同一节点身份不能同时在线）
+  - 请先退出官方托盘程序（tailscale-ipn.exe），避免它重新拉起服务；
+    migrate-official.bat 检测到该进程会中止
+  - 若官方状态经 TPM 封装，便携 tailscaled 首次启动会在本机自动解封为明文
+    状态（state\tailscaled.state 与 tailscaled.state.bak 含机器/节点密钥，
+    请妥善保管目录）
+  - 便携状态是独立副本: 便携模式下的变更不会自动同步回官方状态
+  - 切回官方客户端: 先退出便携模式（托盘 Quit 或 down 并关窗），确认官方
+    服务处于停止状态，备份原 server-state.conf 后将 state\tailscaled.state
+    复制回 %ProgramData%\Tailscale\server-state.conf，再以管理员运行:
+      sc config Tailscale start= auto
+      net start Tailscale
+  - 官方客户端或系统更新可能把服务启动类型改回自动；重启后确认服务未运行
 
 其他说明:
   - tailscale 命令无需管理员提权，任何本地用户均可运行

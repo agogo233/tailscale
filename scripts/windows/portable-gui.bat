@@ -34,7 +34,16 @@ if not exist "wintun.dll" goto missing_wintun
 :skip_wintun
 
 sc query Tailscale >nul 2>&1
-if not errorlevel 1 goto service_present
+if errorlevel 1 goto service_check_done
+sc query Tailscale 2>nul | findstr /C:"STOPPED" >nul 2>&1
+if errorlevel 1 goto service_running
+sc qc Tailscale 2>nul | findstr /C:"DISABLED" >nul 2>&1
+if errorlevel 1 goto service_enabled
+echo NOTE: The Tailscale service is installed but stopped and disabled.
+echo       Close the official Tailscale tray app and do not start the service
+echo       while portable mode is running.
+echo.
+:service_check_done
 
 rem Kill only tailscaled.exe whose executable path is inside this directory.
 powershell -NoProfile -Command "$p = Get-Process tailscaled -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { $p | Stop-Process -Force; Write-Host 'Killed leftover tailscaled.exe from this directory' }"
@@ -70,8 +79,20 @@ echo Use "portable-gui.bat userspace" to run without wintun.dll.
 pause
 exit /b 1
 
-:service_present
-echo ERROR: The Tailscale service is installed.
-echo Run uninstall.bat first, then re-run this script.
+:service_running
+echo ERROR: The Tailscale service is installed and not stopped.
+echo Stop and disable it first (Administrator terminal):
+echo     sc stop Tailscale
+echo     sc config Tailscale start= disabled
+echo Then re-run this script (the official service may stay installed).
+echo Or run migrate-official.bat to copy the official login state first.
+pause
+exit /b 1
+
+:service_enabled
+echo ERROR: The Tailscale service is installed but not disabled.
+echo Disable its startup first (Administrator terminal):
+echo     sc config Tailscale start= disabled
+echo Then re-run this script (the official service may stay installed).
 pause
 exit /b 1

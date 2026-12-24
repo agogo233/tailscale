@@ -78,6 +78,7 @@ jobs:
           Copy-Item scripts/windows/uninstall.bat build/uninstall.bat
           Copy-Item scripts/windows/portable.bat build/portable.bat
           Copy-Item scripts/windows/portable-gui.bat build/portable-gui.bat
+          Copy-Item scripts/windows/migrate-official.bat build/migrate-official.bat
           $version = $env:VERSION_SHORT
           (Get-Content scripts/windows/README.txt -Raw) -replace '@VERSION@', $version | Set-Content -Path build/README.txt -Encoding utf8BOM -NoNewline
 
