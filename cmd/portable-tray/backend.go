@@ -7,16 +7,8 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	_ "embed"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
-	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os/user"
@@ -29,6 +21,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"tailscale.com/client/local"
+	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netutil"
@@ -39,29 +32,42 @@ import (
 	"tailscale.com/util/dnsname"
 )
 
-//go:embed manage.html
-var managePageHTML []byte
+type localAPI interface {
+	Status(ctx context.Context) (*ipnstate.Status, error)
+	StatusWithoutPeers(ctx context.Context) (*ipnstate.Status, error)
+	GetPrefs(ctx context.Context) (*ipn.Prefs, error)
+	EditPrefs(ctx context.Context, mp *ipn.MaskedPrefs) (*ipn.Prefs, error)
+	ProfileStatus(ctx context.Context) (ipn.LoginProfile, []ipn.LoginProfile, error)
+	SwitchProfile(ctx context.Context, id ipn.ProfileID) error
+	SwitchToEmptyProfile(ctx context.Context) error
+	Start(ctx context.Context, opts ipn.Options) error
+	StartLoginInteractive(ctx context.Context) error
+	CheckPrefs(ctx context.Context, p *ipn.Prefs) error
+	SuggestExitNode(ctx context.Context) (apitype.ExitNodeSuggestionResponse, error)
+}
 
-const manageTokenPlaceholder = "__MANAGE_TOKEN__"
+type appController interface {
+	Status(ctx context.Context, peers bool) (*statusResponse, error)
+	Connect(ctx context.Context, wantRunning bool) error
+	SwitchProfile(ctx context.Context, id string) error
+	Login(ctx context.Context, controlURL, authKey string) error
+	Relogin(ctx context.Context, authKey string) error
+	SavePrefs(ctx context.Context, req prefsRequest) (*prefsInfo, error)
+}
 
-type manage struct {
-	lc    *local.Client
-	port  string
-	token string
-
+type portableBackend struct {
+	lc       localAPI
 	mutateMu sync.Mutex
 }
 
-func newManage(lc *local.Client, port string) (*manage, error) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return nil, fmt.Errorf("generate manage token: %w", err)
-	}
-	return &manage{
-		lc:    lc,
-		port:  port,
-		token: hex.EncodeToString(b[:]),
-	}, nil
+func newPortableBackend(lc localAPI) *portableBackend {
+	return &portableBackend{lc: lc}
+}
+
+var _ appController = (*portableBackend)(nil)
+
+func newBackendFromClient(lc *local.Client) *portableBackend {
+	return newPortableBackend(lc)
 }
 
 type profileInfo struct {
@@ -120,213 +126,29 @@ type statusResponse struct {
 	IsAdmin            bool           `json:"isAdmin"`
 }
 
-func (m *manage) setSecurityHeaders(w http.ResponseWriter) {
-	h := w.Header()
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https: http:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
-}
-
-func (m *manage) checkLocalRequest(w http.ResponseWriter, r *http.Request) bool {
-	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return false
-	}
-	ip := net.ParseIP(remoteHost)
-	if ip == nil || !ip.IsLoopback() {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return false
-	}
-	if !m.allowedHost(r.Host) {
-		http.Error(w, "forbidden host", http.StatusForbidden)
-		return false
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Scheme != "http" || !sameHTTPHost(u.Host, r.Host) {
-			http.Error(w, "forbidden origin", http.StatusForbidden)
-			return false
-		}
-	}
-	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return false
-	}
-	return true
-}
-
-func sameHTTPHost(a, b string) bool {
-	return strings.EqualFold(strings.TrimSuffix(a, ":80"), strings.TrimSuffix(b, ":80"))
-}
-
-func (m *manage) allowedHost(hostPort string) bool {
-	host, port, err := net.SplitHostPort(hostPort)
-	if err != nil {
-		if m.port != "80" {
-			return false
-		}
-		host = strings.Trim(hostPort, "[]")
-		port = "80"
-	}
-	if port != m.port {
-		return false
-	}
-	switch strings.ToLower(host) {
-	case "localhost", "127.0.0.1", "::1":
-		return true
-	}
-	return false
-}
-
-func (m *manage) checkToken(w http.ResponseWriter, r *http.Request) bool {
-	got := r.Header.Get("X-Portable-Token")
-	if len(got) != len(m.token) || subtle.ConstantTimeCompare([]byte(got), []byte(m.token)) != 1 {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return false
-	}
-	return true
-}
-
-func (m *manage) handlePage(w http.ResponseWriter, r *http.Request) {
-	m.setSecurityHeaders(w)
-	if !m.checkLocalRequest(w, r) {
-		return
-	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	page := strings.Replace(string(managePageHTML), manageTokenPlaceholder, m.token, 1)
-	w.Write([]byte(page))
-}
-
-func (m *manage) handleManageTrailing(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/manage/" {
-		m.setSecurityHeaders(w)
-		if !m.checkLocalRequest(w, r) {
-			return
-		}
-		http.Redirect(w, r, "/manage", http.StatusMovedPermanently)
-		return
-	}
-	http.NotFound(w, r)
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
-}
-
-func writeError(w http.ResponseWriter, status int, format string, args ...any) {
-	writeJSON(w, status, map[string]string{"error": fmt.Sprintf(format, args...)})
-}
-
-func (m *manage) handleAPI(w http.ResponseWriter, r *http.Request) {
-	m.setSecurityHeaders(w)
-	if !m.checkLocalRequest(w, r) {
-		return
-	}
-	if !m.checkToken(w, r) {
-		return
-	}
-	path := strings.TrimPrefix(r.URL.Path, "/manage/api/")
-	switch path {
-	case "status":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		m.handleStatus(w, r)
-	case "connect":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		m.handleConnect(w, r)
-	case "profile/switch":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		m.handleSwitchProfile(w, r)
-	case "login":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		m.handleLogin(w, r)
-	case "relogin":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		m.handleRelogin(w, r)
-	case "prefs":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		m.handlePrefs(w, r)
-	default:
-		writeError(w, http.StatusNotFound, "unknown endpoint")
-	}
-}
-
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON request: %v", err)
-		return false
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		writeError(w, http.StatusBadRequest, "invalid JSON request: unexpected trailing data")
-		return false
-	}
-	return true
-}
-
-func apiContext(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(r.Context(), 20*time.Second)
-}
-
-func (m *manage) handleStatus(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := apiContext(r)
-	defer cancel()
-
-	usePeers := r.URL.Query().Get("peers") == "1" || r.URL.Query().Get("peers") == "true"
+func (b *portableBackend) Status(ctx context.Context, usePeers bool) (*statusResponse, error) {
 	var (
 		st  *ipnstate.Status
 		err error
 	)
 	if usePeers {
-		st, err = m.lc.Status(ctx)
+		st, err = b.lc.Status(ctx)
 	} else {
-		st, err = m.lc.StatusWithoutPeers(ctx)
+		st, err = b.lc.StatusWithoutPeers(ctx)
 	}
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "failed to get Tailscale status: %v", err)
-		return
+		return nil, fmt.Errorf("failed to get Tailscale status: %w", err)
 	}
-	prefs, err := m.lc.GetPrefs(ctx)
+	prefs, err := b.lc.GetPrefs(ctx)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "failed to get preferences: %v", err)
-		return
+		return nil, fmt.Errorf("failed to get preferences: %w", err)
 	}
-	cur, all, err := m.lc.ProfileStatus(ctx)
+	cur, all, err := b.lc.ProfileStatus(ctx)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "failed to get profiles: %v", err)
-		return
+		return nil, fmt.Errorf("failed to get profiles: %w", err)
 	}
 
-	resp := statusResponse{
+	resp := &statusResponse{
 		BackendState:       st.BackendState,
 		HaveNodeKey:        st.HaveNodeKey,
 		AuthURL:            st.AuthURL,
@@ -358,9 +180,9 @@ func (m *manage) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp.Profiles = append(resp.Profiles, profileInfoFromLoginProfile(p, resp.CurrentProfileID))
 	}
 	if usePeers {
-		resp.ExitNodes, resp.SuggestedExitID, resp.SuggestedExitName = m.exitNodes(ctx, st, prefs.ExitNodeID)
+		resp.ExitNodes, resp.SuggestedExitID, resp.SuggestedExitName = b.exitNodes(ctx, st, prefs.ExitNodeID)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp, nil
 }
 
 func effectiveControlURL(prefs *ipn.Prefs) string {
@@ -430,7 +252,7 @@ func prefsInfoFromPrefs(p *ipn.Prefs) *prefsInfo {
 	}
 }
 
-func (m *manage) exitNodes(ctx context.Context, st *ipnstate.Status, currentID tailcfg.StableNodeID) ([]exitNodeInfo, string, string) {
+func (b *portableBackend) exitNodes(ctx context.Context, st *ipnstate.Status, currentID tailcfg.StableNodeID) ([]exitNodeInfo, string, string) {
 	nodes := make([]exitNodeInfo, 0)
 	foundCurrent := false
 	if st != nil {
@@ -475,7 +297,7 @@ func (m *manage) exitNodes(ctx context.Context, st *ipnstate.Status, currentID t
 
 	var suggestedID, suggestedName string
 	if st != nil && st.Self != nil && st.Self.CapMap.Contains(nodecap.SuggestExitNodeUI) {
-		if sugg, err := m.lc.SuggestExitNode(ctx); err == nil && sugg.ID != "" {
+		if sugg, err := b.lc.SuggestExitNode(ctx); err == nil && sugg.ID != "" {
 			suggestedID = string(sugg.ID)
 			suggestedName = sugg.Name
 			if suggestedName == "" {
@@ -486,62 +308,27 @@ func (m *manage) exitNodes(ctx context.Context, st *ipnstate.Status, currentID t
 	return nodes, suggestedID, suggestedName
 }
 
-type connectRequest struct {
-	WantRunning *bool `json:"wantRunning"`
-}
-
-func (m *manage) handleConnect(w http.ResponseWriter, r *http.Request) {
-	var req connectRequest
-	if !decodeJSONBody(w, r, &req) {
-		return
-	}
-	if req.WantRunning == nil {
-		writeError(w, http.StatusBadRequest, "wantRunning is required")
-		return
-	}
-	m.mutateMu.Lock()
-	defer m.mutateMu.Unlock()
-	ctx, cancel := apiContext(r)
-	defer cancel()
-	_, err := m.lc.EditPrefs(ctx, &ipn.MaskedPrefs{
-		Prefs:          ipn.Prefs{WantRunning: *req.WantRunning},
+func (b *portableBackend) Connect(ctx context.Context, wantRunning bool) error {
+	b.mutateMu.Lock()
+	defer b.mutateMu.Unlock()
+	_, err := b.lc.EditPrefs(ctx, &ipn.MaskedPrefs{
+		Prefs:          ipn.Prefs{WantRunning: wantRunning},
 		WantRunningSet: true,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
+		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
 }
 
-type switchProfileRequest struct {
-	ID string `json:"id"`
-}
-
-func (m *manage) handleSwitchProfile(w http.ResponseWriter, r *http.Request) {
-	var req switchProfileRequest
-	if !decodeJSONBody(w, r, &req) {
-		return
+func (b *portableBackend) SwitchProfile(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("profile id is required")
 	}
-	req.ID = strings.TrimSpace(req.ID)
-	if req.ID == "" {
-		writeError(w, http.StatusBadRequest, "profile id is required")
-		return
-	}
-	m.mutateMu.Lock()
-	defer m.mutateMu.Unlock()
-	ctx, cancel := apiContext(r)
-	defer cancel()
-	if err := m.lc.SwitchProfile(ctx, ipn.ProfileID(req.ID)); err != nil {
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-type loginRequest struct {
-	ControlURL string `json:"controlURL"`
-	AuthKey    string `json:"authKey"`
+	b.mutateMu.Lock()
+	defer b.mutateMu.Unlock()
+	return b.lc.SwitchProfile(ctx, ipn.ProfileID(id))
 }
 
 func validateControlURL(raw string) (string, error) {
@@ -557,25 +344,18 @@ func validateControlURL(raw string) (string, error) {
 	return raw, nil
 }
 
-func (m *manage) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req loginRequest
-	if !decodeJSONBody(w, r, &req) {
-		return
-	}
-	controlURL, err := validateControlURL(req.ControlURL)
+func (b *portableBackend) Login(ctx context.Context, controlURL, authKey string) error {
+	controlURL, err := validateControlURL(controlURL)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
+		return err
 	}
-	authKey := strings.TrimSpace(req.AuthKey)
+	authKey = strings.TrimSpace(authKey)
 
-	m.mutateMu.Lock()
-	defer m.mutateMu.Unlock()
-	ctx, cancel := apiContext(r)
-	defer cancel()
+	b.mutateMu.Lock()
+	defer b.mutateMu.Unlock()
 
 	prevProfileID := ""
-	if prevCur, _, err := m.lc.ProfileStatus(ctx); err == nil {
+	if prevCur, _, err := b.lc.ProfileStatus(ctx); err == nil {
 		prevProfileID = string(prevCur.ID)
 	}
 	rollback := func() {
@@ -584,21 +364,19 @@ func (m *manage) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer rcancel()
-		if err := m.lc.SwitchProfile(rctx, ipn.ProfileID(prevProfileID)); err != nil {
-			log.Printf("manage: rollback to profile %s failed: %v", prevProfileID, err)
+		if err := b.lc.SwitchProfile(rctx, ipn.ProfileID(prevProfileID)); err != nil {
+			log.Printf("portable-tray: rollback to profile %s failed: %v", prevProfileID, err)
 		}
 	}
 
-	if err := m.lc.SwitchToEmptyProfile(ctx); err != nil {
-		writeError(w, http.StatusBadRequest, "failed to create new profile: %v", err)
-		return
+	if err := b.lc.SwitchToEmptyProfile(ctx); err != nil {
+		return fmt.Errorf("failed to create new profile: %w", err)
 	}
-	st, stErr := m.lc.StatusWithoutPeers(ctx)
-	prefs, err := m.lc.GetPrefs(ctx)
+	st, stErr := b.lc.StatusWithoutPeers(ctx)
+	prefs, err := b.lc.GetPrefs(ctx)
 	if err != nil {
 		rollback()
-		writeError(w, http.StatusBadGateway, "failed to load new profile preferences: %v", err)
-		return
+		return fmt.Errorf("failed to load new profile preferences: %w", err)
 	}
 	prefs.WantRunning = true
 	prefs.LoggedOut = false
@@ -607,74 +385,55 @@ func (m *manage) handleLogin(w http.ResponseWriter, r *http.Request) {
 	} else if prefs.ControlURL == "" {
 		prefs.ControlURL = ipn.DefaultControlURL
 	}
-	if err := m.lc.CheckPrefs(ctx, prefs); err != nil {
+	if err := b.lc.CheckPrefs(ctx, prefs); err != nil {
 		rollback()
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
+		return err
 	}
-	if err := m.lc.Start(ctx, ipn.Options{AuthKey: authKey, UpdatePrefs: prefs}); err != nil {
+	if err := b.lc.Start(ctx, ipn.Options{AuthKey: authKey, UpdatePrefs: prefs}); err != nil {
 		rollback()
-		writeError(w, http.StatusBadRequest, "failed to start login: %v", err)
-		return
+		return fmt.Errorf("failed to start login: %w", err)
 	}
 	if stErr != nil || st == nil || !st.HaveNodeKey {
-		if err := m.lc.StartLoginInteractive(ctx); err != nil {
+		if err := b.lc.StartLoginInteractive(ctx); err != nil {
 			rollback()
-			writeError(w, http.StatusInternalServerError, "login start succeeded but requesting interactive auth URL failed: %v", err)
-			return
+			return fmt.Errorf("login start succeeded but requesting interactive auth URL failed: %w", err)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
 }
 
-type reloginRequest struct {
-	AuthKey string `json:"authKey"`
-}
+func (b *portableBackend) Relogin(ctx context.Context, authKey string) error {
+	authKey = strings.TrimSpace(authKey)
 
-func (m *manage) handleRelogin(w http.ResponseWriter, r *http.Request) {
-	var req reloginRequest
-	if !decodeJSONBody(w, r, &req) {
-		return
-	}
-	authKey := strings.TrimSpace(req.AuthKey)
+	b.mutateMu.Lock()
+	defer b.mutateMu.Unlock()
 
-	m.mutateMu.Lock()
-	defer m.mutateMu.Unlock()
-	ctx, cancel := apiContext(r)
-	defer cancel()
-
-	cur, _, err := m.lc.ProfileStatus(ctx)
+	cur, _, err := b.lc.ProfileStatus(ctx)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "failed to get current profile: %v", err)
-		return
+		return fmt.Errorf("failed to get current profile: %w", err)
 	}
 	if cur.ID == "" || cur.UserProfile.LoginName == "" {
-		writeError(w, http.StatusBadRequest, "current profile is not logged in; use the add/login form")
-		return
+		return fmt.Errorf("current profile is not logged in; use the add/login form")
 	}
-	st, err := m.lc.StatusWithoutPeers(ctx)
+	st, err := b.lc.StatusWithoutPeers(ctx)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "failed to get Tailscale status: %v", err)
-		return
+		return fmt.Errorf("failed to get Tailscale status: %w", err)
 	}
 	if st.BackendState != ipn.Running.String() {
-		prefs, err := m.lc.GetPrefs(ctx)
+		prefs, err := b.lc.GetPrefs(ctx)
 		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "failed to get preferences: %v", err)
-			return
+			return fmt.Errorf("failed to get preferences: %w", err)
 		}
 		prefs.WantRunning = true
 		prefs.LoggedOut = false
-		if err := m.lc.Start(ctx, ipn.Options{AuthKey: authKey, UpdatePrefs: prefs}); err != nil {
-			writeError(w, http.StatusBadRequest, "failed to start login: %v", err)
-			return
+		if err := b.lc.Start(ctx, ipn.Options{AuthKey: authKey, UpdatePrefs: prefs}); err != nil {
+			return fmt.Errorf("failed to start login: %w", err)
 		}
 	}
-	if err := m.lc.StartLoginInteractive(ctx); err != nil {
-		writeError(w, http.StatusBadRequest, "failed to request interactive login: %v", err)
-		return
+	if err := b.lc.StartLoginInteractive(ctx); err != nil {
+		return fmt.Errorf("failed to request interactive login: %w", err)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
 }
 
 type prefsRequest struct {
@@ -719,27 +478,19 @@ func parseRouteList(s string) ([]string, error) {
 	return out, nil
 }
 
-func (m *manage) handlePrefs(w http.ResponseWriter, r *http.Request) {
-	var req prefsRequest
-	if !decodeJSONBody(w, r, &req) {
-		return
-	}
+func (b *portableBackend) SavePrefs(ctx context.Context, req prefsRequest) (*prefsInfo, error) {
 	if req.AcceptRoutes == nil && req.AcceptDNS == nil && req.ExitNodeID == nil &&
 		req.ExitNodeAllowLANAccess == nil && req.AdvertiseExitNode == nil &&
 		req.AdvertiseRoutes == nil && req.RunSSH == nil && req.ShieldsUp == nil && req.Hostname == nil {
-		writeError(w, http.StatusBadRequest, "no settings provided")
-		return
+		return nil, fmt.Errorf("no settings provided")
 	}
 
-	m.mutateMu.Lock()
-	defer m.mutateMu.Unlock()
-	ctx, cancel := apiContext(r)
-	defer cancel()
+	b.mutateMu.Lock()
+	defer b.mutateMu.Unlock()
 
-	curPrefs, err := m.lc.GetPrefs(ctx)
+	curPrefs, err := b.lc.GetPrefs(ctx)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "failed to get current preferences: %v", err)
-		return
+		return nil, fmt.Errorf("failed to get current preferences: %w", err)
 	}
 
 	var mp ipn.MaskedPrefs
@@ -760,8 +511,7 @@ func (m *manage) handlePrefs(w http.ResponseWriter, r *http.Request) {
 		if h != curPrefs.Hostname {
 			if h != "" {
 				if err := dnsname.ValidHostname(h); err != nil {
-					writeError(w, http.StatusBadRequest, "invalid hostname %q: %v", h, err)
-					return
+					return nil, fmt.Errorf("invalid hostname %q: %w", h, err)
 				}
 			}
 			mp.Hostname = h
@@ -794,16 +544,14 @@ func (m *manage) handlePrefs(w http.ResponseWriter, r *http.Request) {
 		usesExit = id != ""
 	}
 	if (req.ExitNodeID != nil || req.AdvertiseExitNode != nil || req.AdvertiseRoutes != nil) && usesExit && wantAdvertiseExit {
-		writeError(w, http.StatusBadRequest, "cannot use an exit node and advertise this device as an exit node at the same time")
-		return
+		return nil, fmt.Errorf("cannot use an exit node and advertise this device as an exit node at the same time")
 	}
 	if req.AdvertiseRoutes != nil || req.AdvertiseExitNode != nil {
 		var routeTokens []string
 		if req.AdvertiseRoutes != nil {
 			tokens, err := parseRouteList(*req.AdvertiseRoutes)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "%v", err)
-				return
+				return nil, err
 			}
 			routeTokens = tokens
 		} else {
@@ -813,8 +561,7 @@ func (m *manage) handlePrefs(w http.ResponseWriter, r *http.Request) {
 		}
 		routes, err := netutil.CalcAdvertiseRoutes(strings.Join(routeTokens, ","), wantAdvertiseExit)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid advertised routes: %v", err)
-			return
+			return nil, fmt.Errorf("invalid advertised routes: %w", err)
 		}
 		if !slices.Equal(routes, curPrefs.AdvertiseRoutes) {
 			mp.AdvertiseRoutes = routes
@@ -823,20 +570,12 @@ func (m *manage) handlePrefs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if mp.IsEmpty() {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"prefs": prefsInfoFromPrefs(curPrefs),
-		})
-		return
+		return prefsInfoFromPrefs(curPrefs), nil
 	}
 
-	newPrefs, err := m.lc.EditPrefs(ctx, &mp)
+	newPrefs, err := b.lc.EditPrefs(ctx, &mp)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
+		return nil, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"prefs": prefsInfoFromPrefs(newPrefs),
-	})
+	return prefsInfoFromPrefs(newPrefs), nil
 }

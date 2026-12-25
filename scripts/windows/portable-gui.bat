@@ -25,9 +25,7 @@ set "MODE=userspace"
 set "TRAY_FLAG=-userspace"
 :args_ok
 
-set "PORT=9088"
-if not "%~2"=="" set "PORT=%~2"
-if not "%~3"=="" goto bad_args
+if not "%~2"=="" goto bad_args
 
 if /i "%MODE%"=="userspace" goto skip_wintun
 if not exist "wintun.dll" goto missing_wintun
@@ -45,11 +43,20 @@ echo       while portable mode is running.
 echo.
 :service_check_done
 
+rem If this directory already has a running portable-tray, just activate it
+rem through the single-instance lock without touching its tailscaled.
+powershell -NoProfile -Command "$p = Get-Process portable-tray -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { exit 0 } else { exit 1 }"
+if not errorlevel 1 (
+  echo Portable tray is already running; focusing the existing window...
+  start "" "%~dp0portable-tray.exe" %TRAY_FLAG%
+  exit /b 0
+)
+
 rem Kill only tailscaled.exe whose executable path is inside this directory.
 powershell -NoProfile -Command "$p = Get-Process tailscaled -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { $p | Stop-Process -Force; Write-Host 'Killed leftover tailscaled.exe from this directory' }"
 
-echo Starting portable tray (port %PORT%)...
-start "" "%~dp0portable-tray.exe" -port %PORT% %TRAY_FLAG%
+echo Starting portable tray...
+start "" "%~dp0portable-tray.exe" %TRAY_FLAG%
 exit /b 0
 
 :no_admin
@@ -58,8 +65,7 @@ pause
 exit /b 1
 
 :bad_args
-echo Usage: portable-gui.bat [userspace] [port]
-echo   port defaults to 9088
+echo Usage: portable-gui.bat [userspace]
 pause
 exit /b 2
 

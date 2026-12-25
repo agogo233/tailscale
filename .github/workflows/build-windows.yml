@@ -45,6 +45,11 @@ jobs:
             }
           }
 
+      - name: Test portable-tray
+        shell: pwsh
+        run: |
+          go test -tags=mygo_nowebview ./cmd/portable-tray/...
+
       - name: Build tailscale binaries
         shell: pwsh
         run: |
@@ -52,8 +57,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path build | Out-Null
           go build -trimpath -ldflags="$ldflags" -o build/tailscale.exe   ./cmd/tailscale
           go build -trimpath -ldflags="$ldflags" -o build/tailscaled.exe ./cmd/tailscaled
-          # portable-tray is a GUI-subsystem binary (no console window).
-          go build -trimpath -ldflags="$ldflags -H=windowsgui" -o build/portable-tray.exe ./cmd/portable-tray
+          # portable-tray uses MyGo native UI without WebView2 (GUI subsystem).
+          go build -tags=mygo_nowebview -trimpath -ldflags="$ldflags -H=windowsgui" -o build/portable-tray.exe ./cmd/portable-tray
           if (-not (Test-Path build/portable-tray.exe) -or (Get-Item build/portable-tray.exe).Length -eq 0) { throw "portable-tray.exe was not built" }
 
       - name: Download wintun.dll

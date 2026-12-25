@@ -1,13 +1,13 @@
 Tailscale Windows amd64 便携版说明
 
 版本: @VERSION@
-系统要求: Windows 10 x64 / Windows Server 2016 x64 及以上
+系统要求: Windows 10/11 x64（原生管理界面需要 Direct3D 11；Windows Server 2016/无 GPU/远程桌面环境不作保证）
 
 同一份压缩包提供三种使用方式，三选一，不能同时运行:
 
   方案 A: 服务模式 (长期使用; 开机自动启动)
   方案 B: 便携模式 (随开随用; 关窗即停; 停止后可整体移动目录)
-  方案 C: 便携图形模式 (托盘图标 + 浏览器界面; 后台运行无窗口)
+  方案 C: 便携图形模式 (原生管理窗口 + 托盘图标; 后台运行无控制台)
 
 方案 A: 服务模式
   1. 解压整个目录（保持目录完整，不要只拷贝其中个别文件）
@@ -52,18 +52,21 @@ Tailscale Windows amd64 便携版说明
     （也可保留安装: 停止并禁用服务自启后直接运行便携版，见下文迁移说明）
   - 便携模式 -> 服务模式: 先 ".\tailscale.exe down" 并关闭窗口，再运行 install.bat
 
-方案 C: 便携图形模式 (托盘 + 浏览器)
+方案 C: 便携图形模式 (原生管理窗口 + 托盘)
   1. 解压到可写目录（不要放在 Program Files、只读介质或公共可写目录）
   2. 以管理员身份运行 portable-gui.bat
      - 默认使用 wintun 虚拟网卡（需要同目录的 wintun.dll）
      - 或运行 portable-gui.bat userspace 改用用户态网络
-     - 可选第二个参数指定 Web 端口: portable-gui.bat userspace 9089
+     - 不再接受端口参数；传入第二个参数会提示用法错误
   3. 启动后:
      - 无任何控制台窗口常驻; tailscaled 在后台运行
-     - 系统托盘出现 Tailscale 图标（连接/断开/出口节点/复制 IP）
-     - 浏览器自动打开 http://localhost:9088/manage 本地管理页
-  4. 本地管理页 (/manage) 功能:
-     - 状态: 连接状态/本机名/Tailscale IP/tailnet/控制服务器，连接/断开
+     - 打开原生管理窗口；关闭窗口只是隐藏到系统托盘，后台继续运行
+     - 系统托盘出现彩色状态图标（绿=已连接，琥珀=连接中/需登录/出口节点离线，
+       红=已停止/错误，灰=未知），悬停可查看状态、本机名与 IP
+     - 托盘菜单: 打开管理窗口、连接/断开、账号切换、出口节点、复制 Tailscale IP、退出
+  4. 原生管理窗口功能:
+     - 状态: 连接状态/本机名/Tailscale IP/tailnet/控制服务器/版本/健康告警，
+       连接/断开/复制 IP；登录授权链接可打开或复制
      - 账号身份: 当前头像/名称、已有身份列表切换；新增身份/登录（可填控制服务器
        URL 与 Auth Key，Auth Key 仅用于本次请求不保存）；重新登录当前身份；
        登录失败/取消可切回原身份
@@ -72,22 +75,24 @@ Tailscale Windows amd64 便携版说明
      - 诊断信息: 当前 Windows SID、是否管理员、LocalAPI 可见身份数
      - 控制服务器 URL 留空使用官方默认 (https://controlplane.tailscale.com)；
        使用 Headscale 时填写其 URL；可用浏览器授权或填 Auth Key 登录
-  5. 完全退出: 托盘图标右键 -> Quit
-     - 自动断开连接并停止 tailscaled
+  5. 完全退出: 托盘图标右键 -> 退出
+     - 自动断开连接并停止 tailscaled；关闭管理窗口不会退出
+  - 单实例: 同一 Windows 用户仅运行一个 portable-tray；再次运行 portable-gui.bat
+    或 portable-tray.exe 只会激活已有管理窗口；不同目录的便携副本也互斥，
+    只会激活已有实例。需要重启时先托盘退出，再运行 portable-gui.bat
   - 节点身份与配置保存在本目录 state\ 下，与方案 B 共享同一份身份
   - 与方案 B 不可同时运行
-  - 日志: state\portable-tray.log（助手）、state\tailscaled.log（守护进程）
+  - 日志: state\portable-tray.log（助手）、state\tailscaled.log（守护进程）；
+    MyGo 窗口状态/缓存/日志分别位于 state\mygo\、state\mygo-cache\、state\mygo-logs\
   - 若 portable-tray 被强制终止，tailscaled 可能残留; 下次运行
     portable-gui.bat 会自动检测并清理本目录的残留进程
   - 若本机已安装 Tailscale 服务且正在运行、或启动类型未禁用，
     portable-gui.bat 会拒绝启动；先停止并禁用服务自启（保留官方安装，见下文），
     或运行 uninstall.bat
-  - 旧版只读登录/状态页仍保留在 http://localhost:9088/ ; 托盘 "More settings"
-    指向 /manage 管理页
-  - Web 管理页仅监听本机 (localhost)；修改类接口需要页面内随机令牌并校验
-    Host/Origin，不对局域网或尾网开放
-  - Tailscale 的 100.100.100.100 是内部服务地址，默认不提供网页管理界面；
-    便携版的管理入口是本机 /manage
+  - 登录时自动用系统默认浏览器打开授权链接（同一链接不重复打开）；如未打开，
+    可在管理窗口点击“打开登录页”或“复制登录链接”
+  - 本版本已移除本地 Web 管理页与 HTTP 端口，管理功能全部在原生窗口
+  - Tailscale 的 100.100.100.100 是内部服务地址，默认不提供网页管理界面
   - 修改子网路由/出口节点/SSH 等通常需要在 Tailscale 控制台或 Headscale 批准；
     SSH 还需以管理员运行便携版且 tailnet 已启用 Tailscale SSH（Headscale 通常
     不支持）；切换 SSH 可能断开通过 Tailscale SSH 建立的连接
@@ -113,14 +118,14 @@ Tailscale Windows amd64 便携版说明
   - 请先退出官方托盘程序（tailscale-ipn.exe），避免它重新拉起服务；
     migrate-official.bat 检测到该进程会中止
   - 若迁移输出只列出 1 个身份但官方客户端确实有多个: 确认官方托盘已退出并
-    重新运行 migrate-official.bat；仍只有 1 个时可在 /manage 页面新增身份登录
+    重新运行 migrate-official.bat；仍只有 1 个时可在管理窗口新增身份登录
   - 若官方状态经 TPM 封装，迁移脚本会提示跳过归属归一；便携 tailscaled 首次启动
     会在本机自动解封为明文状态，退出便携模式后以管理员身份运行:
        migrate-official.bat fix-owner
     只对便携副本做 SID 归一（备份为 state\tailscaled.state.owner.bak）
     （state\tailscaled.state 与各 .bak 含机器/节点密钥，请妥善保管目录）
   - 便携状态是独立副本: 便携模式下的变更不会自动同步回官方状态
-  - 切回官方客户端: 先退出便携模式（托盘 Quit 或 down 并关窗），确认官方
+  - 切回官方客户端: 先退出便携模式（托盘“退出”或 down 并关窗），确认官方
     服务处于停止状态，备份原 server-state.conf 后将 state\tailscaled.state
     复制回 %ProgramData%\Tailscale\server-state.conf，再以管理员运行:
       sc config Tailscale start= auto
