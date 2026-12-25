@@ -85,11 +85,41 @@ func (f *fakeLocalAPI) EditPrefs(_ context.Context, mp *ipn.MaskedPrefs) (*ipn.P
 	if f.editPrefsFn != nil {
 		return f.editPrefsFn(mp)
 	}
-	if f.prefs == nil {
-		return &ipn.Prefs{}, nil
+	var out ipn.Prefs
+	if f.prefs != nil {
+		out = *f.prefs
 	}
-	c := *f.prefs
-	return &c, nil
+	if mp.WantRunningSet {
+		out.WantRunning = mp.WantRunning
+	}
+	if mp.RouteAllSet {
+		out.RouteAll = mp.RouteAll
+	}
+	if mp.CorpDNSSet {
+		out.CorpDNS = mp.CorpDNS
+	}
+	if mp.ExitNodeAllowLANAccessSet {
+		out.ExitNodeAllowLANAccess = mp.ExitNodeAllowLANAccess
+	}
+	if mp.HostnameSet {
+		out.Hostname = mp.Hostname
+	}
+	if mp.RunSSHSet {
+		out.RunSSH = mp.RunSSH
+	}
+	if mp.ShieldsUpSet {
+		out.ShieldsUp = mp.ShieldsUp
+	}
+	if mp.ExitNodeIDSet {
+		out.ExitNodeID = mp.ExitNodeID
+	}
+	if mp.ExitNodeIPSet {
+		out.ExitNodeIP = mp.ExitNodeIP
+	}
+	if mp.AdvertiseRoutesSet {
+		out.AdvertiseRoutes = mp.AdvertiseRoutes
+	}
+	return &out, nil
 }
 
 func (f *fakeLocalAPI) ProfileStatus(context.Context) (ipn.LoginProfile, []ipn.LoginProfile, error) {
