@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@main
+        with:
+          fetch-depth: 0
 
       # - name: 同步
       #   if: ${{ inputs.foc }}
@@ -37,6 +39,13 @@ jobs:
       #     git commit -m "update at $(TZ='Asia/Shanghai' date +%Y-%m-%d)${Emoji[$[$RANDOM % ${#Emoji[@]}]]}"
       #     git push "https://${{ github.actor }}:${{ github.token }}@github.com/${{ github.repository }}.git" main
 
+
+      - name: 生成版本号
+        run: |
+          eval "$(./tool/go run ./cmd/mkversion)"
+          echo "VERSION_LONG=${VERSION_LONG}"         >> $GITHUB_ENV
+          echo "VERSION_SHORT=${VERSION_SHORT}"       >> $GITHUB_ENV
+          echo "VERSION_GIT_HASH=${VERSION_GIT_HASH}" >> $GITHUB_ENV
 
       - name: Delete workflow runs
         uses: Mattraks/delete-workflow-runs@v2
@@ -76,6 +85,10 @@ jobs:
           platforms: linux/amd64  #,linux/arm64 # 指定架构：x86_64 和 ARM64  beta
           push: true
           provenance: false
+          build-args: |
+            VERSION_LONG=${{ env.VERSION_LONG }}
+            VERSION_SHORT=${{ env.VERSION_SHORT }}
+            VERSION_GIT_HASH=${{ env.VERSION_GIT_HASH }}
           tags: |
             ghcr.io/${{ env.LOWER_NAME }}:beta
 
@@ -87,6 +100,10 @@ jobs:
           platforms: linux/amd64  #,linux/arm64 # 指定架构：x86_64 和 ARM64  beta
           push: true
           provenance: false
+          build-args: |
+            VERSION_LONG=${{ env.VERSION_LONG }}
+            VERSION_SHORT=${{ env.VERSION_SHORT }}
+            VERSION_GIT_HASH=${{ env.VERSION_GIT_HASH }}
           tags: |
             ghcr.io/${{ env.LOWER_NAME }}:latest
 
