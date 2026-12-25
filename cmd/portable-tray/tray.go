@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 )

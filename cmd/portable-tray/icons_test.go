@@ -72,7 +72,7 @@ func TestTrayStateFor(t *testing.T) {
 	if state, tip := trayStateFor(st); state != trayIconConnected || !strings.Contains(tip, "Exit One") {
 		t.Errorf("running with exit => %v %q", state, tip)
 	}
-	if state, tip := trayStateFor(st); !strings.Contains(tip, "100.64.0.1") {
+	if state, tip := trayStateFor(st); state != trayIconConnected || !strings.Contains(tip, "100.64.0.1") {
 		t.Errorf("running tooltip missing IP: %q", tip)
 	}
 
