@@ -97,7 +97,8 @@ func main() {
 		fatalBox("Failed to start web UI: %v", err)
 	}
 
-	url := "http://localhost:" + *port
+	baseURL := "http://localhost:" + *port
+	url := baseURL + "/manage"
 	if err := webbrowser.Open(url); err != nil {
 		log.Printf("failed to open browser: %v (manually visit %s)", err, url)
 	}
@@ -118,7 +119,7 @@ func main() {
 	}()
 
 	log.Printf("starting tray menu (web UI at %s)", url)
-	new(tssystray.Menu).Run(localClient)
+	(&tssystray.Menu{MoreSettingsURL: url}).Run(localClient)
 
 	log.Printf("tray menu exited, cleaning up")
 	shuttingDown.Store(true)
@@ -238,7 +239,7 @@ func waitDaemon(lc *local.Client, timeout time.Duration) error {
 	return fmt.Errorf("timeout after %v", timeout)
 }
 
-// startWeb hosts the web login UI on localhost.
+// startWeb hosts the local manage UI and the legacy read-only web login page on localhost.
 func startWeb(lc *local.Client, port string) (*webStack, error) {
 	ws, err := web.NewServer(web.ServerOpts{
 		Mode:        web.LoginServerMode,
@@ -247,9 +248,20 @@ func startWeb(lc *local.Client, port string) (*webStack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("web.NewServer: %w", err)
 	}
+	m, err := newManage(lc, port)
+	if err != nil {
+		ws.Shutdown()
+		return nil, fmt.Errorf("manage UI: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/manage", m.handlePage)
+	mux.HandleFunc("/manage/api/", m.handleAPI)
+	mux.HandleFunc("/manage/", m.handleManageTrailing)
+	mux.Handle("/", ws)
 	httpSrv := &http.Server{
-		Addr:    "localhost:" + port,
-		Handler: ws,
+		Addr:              "localhost:" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	ln, err := net.Listen("tcp", httpSrv.Addr)
 	if err != nil {

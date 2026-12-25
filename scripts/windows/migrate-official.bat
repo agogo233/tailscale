@@ -12,8 +12,21 @@ if not errorlevel 1 goto admin_ok
 goto no_admin
 :admin_ok
 
+set "MODE=migrate"
+if /i "%~1"=="" goto mode_ok
+if /i "%~1"=="fix-owner" goto mode_fix
+goto bad_args
+:mode_fix
+set "MODE=fix-owner"
+:mode_ok
+
 set "OFFICIAL_STATE=%ProgramData%\Tailscale\server-state.conf"
 set "PORTABLE_STATE=%~dp0state\tailscaled.state"
+set "PS1=%~dp0fix-profile-owner.ps1"
+
+if not exist "%PS1%" goto missing_ps1
+
+if /i "%MODE%"=="fix-owner" goto fix_owner
 
 if not exist "%OFFICIAL_STATE%" goto no_official_state
 
@@ -72,13 +85,66 @@ echo Keeping existing backup "tailscaled.state.bak".
 echo Copying official state to the portable state directory...
 copy /y "%OFFICIAL_STATE%" "%PORTABLE_STATE%.tmp" >nul
 if errorlevel 1 goto copy_failed
+
+echo Normalizing profile ownership for the current Windows user...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" "%PORTABLE_STATE%.tmp"
+set "_ps_rc=%errorlevel%"
+if "%_ps_rc%"=="2" goto migrate_sealed
+if not "%_ps_rc%"=="0" goto ps_failed
+goto service_check_before_move
+
+:migrate_sealed
+echo NOTE: The state file is TPM-sealed; profile owner normalization was skipped.
+echo Start portable mode once on this machine so tailscaled unseals it, quit portable
+echo mode, then run "migrate-official.bat fix-owner" if profiles are missing.
+echo.
+
+:service_check_before_move
+sc query Tailscale >nul 2>&1
+if "%errorlevel%"=="1060" goto move_state
+if errorlevel 1 goto query_failed
+sc query Tailscale 2>nul | findstr /C:"STOPPED" >nul 2>&1
+if errorlevel 1 goto service_restarted
+
+:move_state
 move /y "%PORTABLE_STATE%.tmp" "%PORTABLE_STATE%" >nul
 if errorlevel 1 goto copy_failed
 
 echo.
 echo Done. The official service (if installed) remains installed but stopped and disabled.
-echo Run portable-gui.bat (or portable.bat) to use the migrated login state.
+echo Review the profile summary above. Run portable-gui.bat (or portable.bat) to use the migrated login state.
+echo If only 1 profile was listed but the official client has more identities, quit the official
+echo tray app and re-run this script after updating the official state.
 echo Do not start the official service or tray app while portable mode is running.
+echo.
+pause
+exit /b 0
+
+:fix_owner
+powershell -NoProfile -Command "$p = Get-Process tailscaled -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { exit 1 } else { exit 0 }"
+if errorlevel 1 goto portable_running
+tasklist /FI "IMAGENAME eq portable-tray.exe" /NH 2>nul | findstr /I "portable-tray.exe" >nul 2>&1
+if not errorlevel 1 goto portable_running
+
+if not exist "%PORTABLE_STATE%" goto no_portable_state
+if exist "%PORTABLE_STATE%.owner.bak" goto keep_owner_bak
+echo Backing up existing portable state to tailscaled.state.owner.bak...
+copy /y "%PORTABLE_STATE%" "%PORTABLE_STATE%.owner.bak" >nul
+if errorlevel 1 goto backup_failed
+goto run_owner_fix
+:keep_owner_bak
+echo Keeping existing backup "tailscaled.state.owner.bak".
+:run_owner_fix
+
+echo Normalizing profile ownership in the portable state...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" "%PORTABLE_STATE%"
+set "_ps_rc=%errorlevel%"
+if "%_ps_rc%"=="2" goto owner_sealed
+if not "%_ps_rc%"=="0" goto ps_failed
+
+echo.
+echo Done. The portable state file was updated for the current Windows user.
+echo Run portable-gui.bat (or portable.bat) and check the available profiles.
 echo.
 pause
 exit /b 0
@@ -88,10 +154,28 @@ echo ERROR: Please run this script as Administrator.
 pause
 exit /b 1
 
+:bad_args
+echo Usage: migrate-official.bat [fix-owner]
+pause
+exit /b 2
+
+:missing_ps1
+echo ERROR: fix-profile-owner.ps1 not found next to this script.
+echo Re-extract the complete package.
+pause
+exit /b 1
+
 :no_official_state
 echo ERROR: Official Tailscale state not found:
 echo     %OFFICIAL_STATE%
 echo Log in with the official Tailscale client first.
+pause
+exit /b 1
+
+:no_portable_state
+echo ERROR: Portable Tailscale state not found:
+echo     %PORTABLE_STATE%
+echo Run migrate-official.bat first, or start portable mode once and log in.
 pause
 exit /b 1
 
@@ -135,6 +219,30 @@ exit /b 1
 :state_failed
 echo ERROR: Failed to create the state directory "%~dp0state".
 echo Extract this folder to a writable location and try again.
+pause
+exit /b 1
+
+:backup_failed
+echo ERROR: Failed to back up the portable state file.
+echo Make sure you have write access to "%~dp0state".
+pause
+exit /b 1
+
+:owner_sealed
+echo ERROR: The portable state file is TPM-sealed and cannot be normalized yet.
+echo Start portable mode once on this machine to unseal it, quit portable mode
+echo (tray icon right-click -^> Quit), then re-run: migrate-official.bat fix-owner
+pause
+exit /b 1
+
+:ps_failed
+del /f /q "%PORTABLE_STATE%.tmp" >nul 2>&1
+del /f /q "%PORTABLE_STATE%.tmp.owner.tmp" >nul 2>&1
+del /f /q "%PORTABLE_STATE%.owner.tmp" >nul 2>&1
+echo ERROR: Failed to normalize profile ownership in the state file.
+echo See the PowerShell error above. The existing state was not replaced.
+if exist "%PORTABLE_STATE%.bak" echo If needed, restore the previous portable state from state\tailscaled.state.bak.
+if exist "%PORTABLE_STATE%.owner.bak" echo If needed, restore the previous portable state from state\tailscaled.state.owner.bak.
 pause
 exit /b 1
 

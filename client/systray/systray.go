@@ -81,6 +81,10 @@ func (menu *Menu) Run(client *local.Client) {
 
 // Menu represents the systray menu, its items, and the current Tailscale state.
 type Menu struct {
+	// MoreSettingsURL, if non-empty, changes the "More settings" menu item to
+	// open this URL and keeps it enabled even when Tailscale is not running.
+	MoreSettingsURL string
+
 	mu sync.Mutex // protects the entire Menu
 
 	lc          *local.Client
@@ -329,7 +333,11 @@ func (menu *Menu) rebuild() {
 	}
 
 	menu.more = systray.AddMenuItem("More settings", "")
-	if menu.status != nil && menu.status.BackendState == "Running" {
+	if settingsURL := menu.MoreSettingsURL; settingsURL != "" {
+		onClick(ctx, menu.more, func(_ context.Context) {
+			webbrowser.Open(settingsURL)
+		})
+	} else if menu.status != nil && menu.status.BackendState == "Running" {
 		// web client is only available if backend is running
 		onClick(ctx, menu.more, func(_ context.Context) {
 			webbrowser.Open("http://100.100.100.100/")

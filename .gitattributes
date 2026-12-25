@@ -34,6 +34,7 @@ go.mod filter=go-mod eol=lf text
 *.pem eol=lf text
 *.plg eol=lf text
 *.plist eol=lf text
+scripts/windows/*.ps1 eol=crlf text
 *.rc eol=lf text
 *.resolved eol=lf text
 *.rev eol=lf text
