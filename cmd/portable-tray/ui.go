@@ -1174,8 +1174,8 @@ func (m *uiModel) diagnosticsView() {
 					st := m.status.Get()
 					return st != nil && len(st.Profiles) <= 1
 				}, func() {
-					ui.Text("如果官方客户端有多个身份但这里只显示 1 个：请退出便携版后重新运行 migrate-official.bat；" +
-						"若状态文件为 TPM 封装，请先启动一次便携版完成解封，再退出并运行 migrate-official.bat fix-owner；" +
+					ui.Text("如果官方客户端有多个身份但这里只显示 1 个：请退出便携版后重新运行 migrate-official.bat（会自动处理 TPM 封装状态）；" +
+						"旧版迁移的便携状态可运行 migrate-official.bat fix-owner 重新归一归属；" +
 						"也可以直接在上方“新增身份 / 登录”中添加账号。").Style(hintStyle)
 				})
 			})

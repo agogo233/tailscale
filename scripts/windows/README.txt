@@ -106,23 +106,29 @@ Tailscale Windows amd64 便携版说明
      - 停止官方 "Tailscale" 服务并禁用其开机自启（不卸载官方客户端）
      - 若便携 state\tailscaled.state 已存在且无 tailscaled.state.bak，
        先备份为 tailscaled.state.bak
-     - 复制官方状态到 state\tailscaled.state.tmp，并调用
-       fix-profile-owner.ps1 打印身份列表（ID/Key/Name/Login/Tailnet/
-       ControlURL/LocalUserID）
+     - 将官方状态复制到 state\tailscaled.state.tmp，由内置迁移工具打印身份
+       列表（ID/Key/Name/Login/Tailnet/ControlURL/LocalUserID）；若状态经
+       TPM 封装，会在本机自动解封后再处理
      - 仅对便携副本把所有身份的 LocalUserID 归一为当前 Windows 用户 SID，
        保留或补齐 _current/<当前SID> 的默认身份映射，然后原子替换为
        state\tailscaled.state（不改动官方 %ProgramData% 下的原文件）
+     - 迁移详情和错误原因保存在 state\migrate.log
   3. 运行 portable-gui.bat 或 portable.bat，直接沿用官方登录身份
   注意:
   - 官方服务与便携模式不能同时运行（会争用本地管道，且同一节点身份不能同时在线）
   - 请先退出官方托盘程序（tailscale-ipn.exe），避免它重新拉起服务；
     migrate-official.bat 检测到该进程会中止
   - 若迁移输出只列出 1 个身份但官方客户端确实有多个: 确认官方托盘已退出并
-    重新运行 migrate-official.bat；仍只有 1 个时可在管理窗口新增身份登录
-  - 若官方状态经 TPM 封装，迁移脚本会提示跳过归属归一；便携 tailscaled 首次启动
-    会在本机自动解封为明文状态，退出便携模式后以管理员身份运行:
+    重新运行 migrate-official.bat；官方客户端需通过“添加账号”或
+    "tailscale login --login-server ..." 分别创建身份，
+    "tailscale up --login-server ... --force-reauth" 只会在当前身份上更换
+    控制器，不会新增身份；仍只有 1 个时可在管理窗口新增身份登录
+  - 查看便携状态当前身份列表（只读，不修改状态，无需管理员权限）:
+       migrate-official.bat inspect
+  - 若旧版迁移后的便携状态缺少身份或归属不正确，退出便携模式后以管理员运行:
        migrate-official.bat fix-owner
-    只对便携副本做 SID 归一（备份为 state\tailscaled.state.owner.bak）
+    会自动解封 TPM 封装状态并重新归一 SID（备份为
+    state\tailscaled.state.owner.bak）；迁移与修正日志见 state\migrate.log
     （state\tailscaled.state 与各 .bak 含机器/节点密钥，请妥善保管目录）
   - 便携状态是独立副本: 便携模式下的变更不会自动同步回官方状态
   - 切回官方客户端: 先退出便携模式（托盘“退出”或 down 并关窗），确认官方

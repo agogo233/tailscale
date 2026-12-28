@@ -31,7 +31,10 @@ import (
 )
 
 var (
-	userspace = flag.Bool("userspace", false, "run tailscaled with userspace networking")
+	userspace    = flag.Bool("userspace", false, "run tailscaled with userspace networking")
+	migrateState = flag.Bool("migrate-state", false, "internal use: migrate and normalize a Tailscale state file")
+	fixState     = flag.Bool("fix-state", false, "internal use: normalize profile ownership in a state file")
+	inspectState = flag.Bool("inspect-state", false, "internal use: inspect profiles in a state file")
 )
 
 var (
@@ -45,6 +48,16 @@ var (
 
 func main() {
 	flag.Parse()
+
+	if *migrateState {
+		os.Exit(runStateTool("migrate", flag.Args()))
+	}
+	if *fixState {
+		os.Exit(runStateTool("fix", flag.Args()))
+	}
+	if *inspectState {
+		os.Exit(runStateTool("inspect", flag.Args()))
+	}
 
 	mygo.App.SetName("Tailscale Portable")
 	mygo.App.SetMenu(nil)
