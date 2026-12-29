@@ -66,6 +66,12 @@ func TestTrayStateFor(t *testing.T) {
 	}
 
 	st = testStatus()
+	st.BackendState = ipn.NeedsMachineAuth.String()
+	if state, tip := trayStateFor(st); state != trayIconConnecting || !strings.Contains(tip, "等待设备审批") {
+		t.Errorf("machine auth pending => %v %q, want connecting (amber)", state, tip)
+	}
+
+	st = testStatus()
 	st.BackendState = ipn.Running.String()
 	st.Prefs.ExitNodeID = "exit-1"
 	st.ExitNodes = []exitNodeInfo{{ID: "exit-1", Name: "Exit One", Online: true, Current: true}}

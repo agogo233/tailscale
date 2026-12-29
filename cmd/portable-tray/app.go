@@ -145,6 +145,13 @@ func runGUI(model *uiModel, lc *local.Client, ctx context.Context, cancel contex
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
+					// While the window is visible, the 2s polling in the
+					// UI already refreshes state (full refresh every 10s).
+					// This ticker keeps the tray updated only while the
+					// window is hidden.
+					if model.windowVisible.Load() {
+						continue
+					}
 					model.requestRefresh(true, false)
 				}
 			}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -110,6 +111,13 @@ type uiModel struct {
 	mu     sync.Mutex
 	uiCtx  *ui.Context
 	onStat func(*statusResponse)
+
+	// windowVisible tracks whether the main window is on screen. It is
+	// updated from the reactive effect in installPolling, which re-runs
+	// on window hide/show. Zero value (false, "not known visible") makes
+	// the background ticker refresh: refresh keeps the tray icon honest
+	// while the window is hidden.
+	windowVisible atomic.Bool
 }
 
 func newUIModel(ctrl appController, avatars *avatarCache) *uiModel {
@@ -751,7 +759,9 @@ func (m *uiModel) view() {
 
 func (m *uiModel) installPolling(c *ui.Context) {
 	ui.Effect(func() {
-		if c.WindowHidden().Get() {
+		hidden := c.WindowHidden().Get()
+		m.windowVisible.Store(!hidden)
+		if hidden {
 			return
 		}
 		m.refresh(c, true, false, nil)

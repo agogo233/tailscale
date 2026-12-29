@@ -38,8 +38,6 @@ type fakeLocalAPI struct {
 	switchProfileCall []ipn.ProfileID
 	deleteProfileErr  error
 	deleteProfileCall []ipn.ProfileID
-	checkPrefsErr     error
-	checkPrefsCalls   []*ipn.Prefs
 	startErr          error
 	startCalls        []ipn.Options
 	startInteractive  error
@@ -153,11 +151,6 @@ func (f *fakeLocalAPI) Start(_ context.Context, opts ipn.Options) error {
 func (f *fakeLocalAPI) StartLoginInteractive(context.Context) error {
 	f.startInteractiveN++
 	return f.startInteractive
-}
-
-func (f *fakeLocalAPI) CheckPrefs(_ context.Context, p *ipn.Prefs) error {
-	f.checkPrefsCalls = append(f.checkPrefsCalls, p)
-	return f.checkPrefsErr
 }
 
 func (f *fakeLocalAPI) SuggestExitNode(context.Context) (apitype.ExitNodeSuggestionResponse, error) {
@@ -367,12 +360,6 @@ func TestLoginRollback(t *testing.T) {
 			wantErr:      "failed to load new profile preferences",
 		},
 		{
-			name:         "check prefs fails",
-			configure:    func(f *fakeLocalAPI) { f.checkPrefsErr = sentinel },
-			wantRollback: true,
-			wantErr:      "boom",
-		},
-		{
 			name:         "start fails",
 			configure:    func(f *fakeLocalAPI) { f.startErr = sentinel },
 			wantRollback: true,
@@ -420,15 +407,11 @@ func TestLoginSuccess(t *testing.T) {
 	if err := b.Login(ctx, " https://control.example/ ", " tskey-auth "); err != nil {
 		t.Fatalf("Login: %v", err)
 	}
-	if len(f.checkPrefsCalls) != 1 {
-		t.Fatalf("CheckPrefs calls = %d", len(f.checkPrefsCalls))
-	}
-	p := f.checkPrefsCalls[0]
-	if !p.WantRunning || p.LoggedOut || p.ControlURL != "https://control.example" {
-		t.Errorf("checked prefs = %+v", p)
-	}
 	if len(f.startCalls) != 1 || f.startCalls[0].AuthKey != "tskey-auth" {
 		t.Errorf("Start calls = %+v", f.startCalls)
+	}
+	if p := f.startCalls[0].UpdatePrefs; !p.WantRunning || p.LoggedOut || p.ControlURL != "https://control.example" {
+		t.Errorf("started prefs = %+v", p)
 	}
 	if f.startInteractiveN != 1 {
 		t.Errorf("StartLoginInteractive calls = %d, want 1", f.startInteractiveN)

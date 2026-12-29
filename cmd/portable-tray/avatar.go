@@ -19,19 +19,31 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// avatarFailureTTL is how long a failed avatar URL is not retried.
+const avatarFailureTTL = 5 * time.Minute
+
 type avatarCache struct {
 	dir    string
 	client *http.Client
 
-	mu  sync.Mutex
-	mem map[string]ui.ImageSource
+	mu       sync.Mutex
+	mem      map[string]ui.ImageSource
+	inflight map[string]*avatarFetch
+	failed   map[string]time.Time
+}
+
+type avatarFetch struct {
+	done chan struct{}
+	src  ui.ImageSource
 }
 
 func newAvatarCache(dir string) *avatarCache {
 	return &avatarCache{
-		dir:    dir,
-		client: &http.Client{Timeout: 8 * time.Second},
-		mem:    make(map[string]ui.ImageSource),
+		dir:      dir,
+		client:   &http.Client{Timeout: 8 * time.Second},
+		mem:      make(map[string]ui.ImageSource),
+		inflight: make(map[string]*avatarFetch),
+		failed:   make(map[string]time.Time),
 	}
 }
 
@@ -52,6 +64,11 @@ func (a *avatarCache) cachePath(rawURL string) string {
 	return filepath.Join(a.dir, hex.EncodeToString(sum[:]))
 }
 
+// load returns the avatar image for rawURL, downloading it at most once
+// at a time: concurrent callers for the same URL wait for the first
+// fetch instead of starting their own. Failures are remembered for
+// avatarFailureTTL so a dead URL does not get re-requested on every
+// UI refresh.
 func (a *avatarCache) load(ctx context.Context, rawURL string) ui.ImageSource {
 	if a == nil || !isHTTPURL(rawURL) {
 		return nil
@@ -60,6 +77,42 @@ func (a *avatarCache) load(ctx context.Context, rawURL string) ui.ImageSource {
 		return src
 	}
 
+	a.mu.Lock()
+	if time.Since(a.failed[rawURL]) < avatarFailureTTL {
+		a.mu.Unlock()
+		return nil
+	}
+	if f, ok := a.inflight[rawURL]; ok {
+		a.mu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return nil
+		}
+		return f.src
+	}
+	f := &avatarFetch{done: make(chan struct{})}
+	a.inflight[rawURL] = f
+	a.mu.Unlock()
+
+	src := a.fetch(ctx, rawURL)
+
+	a.mu.Lock()
+	delete(a.inflight, rawURL)
+	if src != nil {
+		a.mem[rawURL] = src
+		delete(a.failed, rawURL)
+	} else {
+		a.failed[rawURL] = time.Now()
+	}
+	a.mu.Unlock()
+
+	f.src = src
+	close(f.done)
+	return src
+}
+
+func (a *avatarCache) fetch(ctx context.Context, rawURL string) ui.ImageSource {
 	var data []byte
 	path := a.cachePath(rawURL)
 	if path != "" {
@@ -91,9 +144,6 @@ func (a *avatarCache) load(ctx context.Context, rawURL string) ui.ImageSource {
 	if err != nil {
 		return nil
 	}
-	a.mu.Lock()
-	a.mem[rawURL] = src
-	a.mu.Unlock()
 
 	if path != "" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {

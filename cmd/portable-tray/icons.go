@@ -127,9 +127,11 @@ func trayStateFor(st *statusResponse) (trayIconState, string) {
 	switch st.BackendState {
 	case ipn.Running.String():
 		state = trayIconConnected
-	case ipn.Starting.String(), ipn.NeedsLogin.String():
+	case ipn.Starting.String(), ipn.NeedsLogin.String(), ipn.NeedsMachineAuth.String():
+		// Waiting for machine approval is an in-between state, not an
+		// error: show it amber like the other "connecting" states.
 		state = trayIconConnecting
-	case ipn.Stopped.String(), ipn.NoState.String(), ipn.NeedsMachineAuth.String():
+	case ipn.Stopped.String(), ipn.NoState.String():
 		state = trayIconError
 	}
 	label := stateLabel(st.BackendState)

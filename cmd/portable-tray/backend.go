@@ -43,7 +43,6 @@ type localAPI interface {
 	SwitchToEmptyProfile(ctx context.Context) error
 	Start(ctx context.Context, opts ipn.Options) error
 	StartLoginInteractive(ctx context.Context) error
-	CheckPrefs(ctx context.Context, p *ipn.Prefs) error
 	SuggestExitNode(ctx context.Context) (apitype.ExitNodeSuggestionResponse, error)
 }
 
@@ -406,10 +405,6 @@ func (b *portableBackend) Login(ctx context.Context, controlURL, authKey string)
 		prefs.ControlURL = controlURL
 	} else if prefs.ControlURL == "" {
 		prefs.ControlURL = ipn.DefaultControlURL
-	}
-	if err := b.lc.CheckPrefs(ctx, prefs); err != nil {
-		rollback()
-		return err
 	}
 	if err := b.lc.Start(ctx, ipn.Options{AuthKey: authKey, UpdatePrefs: prefs}); err != nil {
 		rollback()
