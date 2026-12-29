@@ -101,6 +101,16 @@ goto run_migration
 echo Keeping existing backup "tailscaled.state.bak".
 :run_migration
 
+echo WARNING: This migration rewrites profile ownership in the portable
+echo          state to the CURRENT Windows account. If you are running this
+echo          script as a different Administrator account than the one you
+echo          normally use, the migrated identities will be owned by (and
+echo          only visible to) the current account.
+set "CONFIRM="
+set /p CONFIRM="Continue with the migration? [y/N]: "
+if /i not "%CONFIRM%"=="y" goto aborted_by_user
+echo.
+
 del /f /q "%PORTABLE_STATE%.tmp" >nul 2>&1
 del /f /q "%MIGRATE_LOG%" >nul 2>&1
 echo Migrating official state and normalizing profile ownership for the current Windows user...
@@ -146,6 +156,16 @@ goto run_owner_fix
 :keep_owner_bak
 echo Keeping existing backup "tailscaled.state.owner.bak".
 :run_owner_fix
+
+echo WARNING: The ownership fix rewrites profile ownership in the portable
+echo          state to the CURRENT Windows account. If you are running this
+echo          script as a different Administrator account than the one you
+echo          normally use, the fixed identities will be owned by (and only
+echo          visible to) the current account.
+set "CONFIRM="
+set /p CONFIRM="Continue with the ownership fix? [y/N]: "
+if /i not "%CONFIRM%"=="y" goto aborted_by_user
+echo.
 
 del /f /q "%MIGRATE_LOG%" >nul 2>&1
 echo Normalizing profile ownership in the portable state...
@@ -271,5 +291,11 @@ exit /b 1
 :inspect_failed
 echo ERROR: Failed to inspect the portable state file.
 echo See the output above for details.
+pause
+exit /b 1
+
+:aborted_by_user
+echo.
+echo Aborted. Nothing was changed.
 pause
 exit /b 1

@@ -118,6 +118,9 @@ Tailscale Windows amd64 便携版说明
   - 官方服务与便携模式不能同时运行（会争用本地管道，且同一节点身份不能同时在线）
   - 请先退出官方托盘程序（tailscale-ipn.exe），避免它重新拉起服务；
     migrate-official.bat 检测到该进程会中止
+  - 迁移与 fix-owner 会把所有身份的归属改写为运行脚本时的 Windows 账号；
+    若当前管理员账号与平时使用便携版的账号不同，身份将只对当前账号可见。
+    脚本会在改写前显示警告，输入 y 确认才会继续
   - 若迁移输出只列出 1 个身份但官方客户端确实有多个: 确认官方托盘已退出并
     重新运行 migrate-official.bat；官方客户端需通过“添加账号”或
     "tailscale login --login-server ..." 分别创建身份，
