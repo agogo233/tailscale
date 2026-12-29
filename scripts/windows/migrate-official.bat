@@ -42,8 +42,17 @@ tasklist /FI "IMAGENAME eq tailscale-ipn.exe" /NH 2>nul | findstr /I "tailscale-
 if not errorlevel 1 goto official_tray_running
 tasklist /FI "IMAGENAME eq portable-tray.exe" /NH 2>nul | findstr /I "portable-tray.exe" >nul 2>&1
 if not errorlevel 1 goto portable_running
-powershell -NoProfile -Command "$p = Get-Process tailscaled -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { exit 1 } else { exit 0 }"
-if errorlevel 1 goto portable_running
+set "SERVICE_RUNNING=0"
+set "TS_COUNT=0"
+sc query Tailscale >nul 2>&1
+if "%errorlevel%"=="1060" goto service_check_initial
+if errorlevel 1 goto query_failed
+sc query Tailscale 2>nul | findstr /C:"RUNNING" >nul 2>&1
+if not errorlevel 1 set "SERVICE_RUNNING=1"
+:service_check_initial
+for /f %%C in ('tasklist /FI "IMAGENAME eq tailscaled.exe" /NH 2^>nul ^| find /C /I "tailscaled.exe"') do set "TS_COUNT=%%C"
+if "%SERVICE_RUNNING%"=="0" if not "%TS_COUNT%"=="0" goto portable_running
+if "%SERVICE_RUNNING%"=="1" if not "%TS_COUNT%"=="0" if not "%TS_COUNT%"=="1" goto portable_running
 
 sc query Tailscale >nul 2>&1
 if "%errorlevel%"=="1060" goto service_done
@@ -123,8 +132,8 @@ pause
 exit /b 0
 
 :fix_owner
-powershell -NoProfile -Command "$p = Get-Process tailscaled -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { exit 1 } else { exit 0 }"
-if errorlevel 1 goto portable_running
+tasklist /FI "IMAGENAME eq tailscaled.exe" /NH 2>nul | findstr /I "tailscaled.exe" >nul 2>&1
+if not errorlevel 1 goto portable_running
 tasklist /FI "IMAGENAME eq portable-tray.exe" /NH 2>nul | findstr /I "portable-tray.exe" >nul 2>&1
 if not errorlevel 1 goto portable_running
 
@@ -165,7 +174,7 @@ pause
 exit /b 0
 
 :no_admin
-echo ERROR: Please run this script as Administrator.
+echo ERROR: Please run this script as Administrator (right-click -^> Run as administrator).
 pause
 exit /b 1
 
@@ -228,6 +237,7 @@ exit /b 1
 echo ERROR: A tailscaled.exe or portable-tray.exe process is still running.
 echo Exit portable mode first (tray icon right-click -^> Quit, or "tailscale down"
 echo and close the portable.bat window), then re-run this script.
+echo If the official Tailscale service is running, stop it with "sc stop Tailscale" first.
 pause
 exit /b 1
 

@@ -36,6 +36,8 @@ type fakeLocalAPI struct {
 	switchToEmptyErr  error
 	switchProfileErr  error
 	switchProfileCall []ipn.ProfileID
+	deleteProfileErr  error
+	deleteProfileCall []ipn.ProfileID
 	checkPrefsErr     error
 	checkPrefsCalls   []*ipn.Prefs
 	startErr          error
@@ -132,6 +134,11 @@ func (f *fakeLocalAPI) ProfileStatus(context.Context) (ipn.LoginProfile, []ipn.L
 func (f *fakeLocalAPI) SwitchProfile(_ context.Context, id ipn.ProfileID) error {
 	f.switchProfileCall = append(f.switchProfileCall, id)
 	return f.switchProfileErr
+}
+
+func (f *fakeLocalAPI) DeleteProfile(_ context.Context, id ipn.ProfileID) error {
+	f.deleteProfileCall = append(f.deleteProfileCall, id)
+	return f.deleteProfileErr
 }
 
 func (f *fakeLocalAPI) SwitchToEmptyProfile(context.Context) error {
@@ -575,5 +582,36 @@ func TestConnectAndSwitchProfile(t *testing.T) {
 	}
 	if !slices.Equal(f.switchProfileCall, []ipn.ProfileID{"p2"}) {
 		t.Errorf("SwitchProfile calls = %v", f.switchProfileCall)
+	}
+}
+
+func TestDeleteProfile(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeLocalAPI{curProfile: ipn.LoginProfile{ID: "p1"}}
+	b := newPortableBackend(f)
+	if err := b.DeleteProfile(ctx, "  "); err == nil {
+		t.Error("empty profile id succeeded")
+	}
+	if err := b.DeleteProfile(ctx, "p1"); err == nil {
+		t.Error("deleting current profile succeeded")
+	}
+	if len(f.deleteProfileCall) != 0 {
+		t.Errorf("DeleteProfile calls after rejection = %v", f.deleteProfileCall)
+	}
+	if err := b.DeleteProfile(ctx, " p2 "); err != nil {
+		t.Fatalf("DeleteProfile: %v", err)
+	}
+	if !slices.Equal(f.deleteProfileCall, []ipn.ProfileID{"p2"}) {
+		t.Errorf("DeleteProfile calls = %v", f.deleteProfileCall)
+	}
+
+	f2 := &fakeLocalAPI{profileStatusErr: errors.New("status failed")}
+	if err := newPortableBackend(f2).DeleteProfile(ctx, "p2"); err == nil {
+		t.Error("DeleteProfile succeeded despite ProfileStatus error")
+	}
+
+	f3 := &fakeLocalAPI{curProfile: ipn.LoginProfile{ID: "p1"}, deleteProfileErr: errors.New("delete failed")}
+	if err := newPortableBackend(f3).DeleteProfile(ctx, "p2"); err == nil {
+		t.Error("DeleteProfile succeeded despite backend error")
 	}
 }

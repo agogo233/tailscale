@@ -50,9 +50,13 @@ func buildTrayMenu(m *uiModel, showWindow func()) *mygo.Menu {
 
 	if st != nil && len(st.Profiles) > 0 {
 		profileItems := make([]*mygo.MenuItem, 0, len(st.Profiles))
+		duplicates := duplicateProfileKeys(st.Profiles)
 		for _, p := range st.Profiles {
 			id := p.ID
 			label := profileTitle(p)
+			if duplicates[profileIdentityKey(p)] {
+				label += " #" + shortProfileID(id)
+			}
 			if p.Current {
 				label += " (当前)"
 			}

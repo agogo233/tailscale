@@ -42,6 +42,10 @@ var (
 		s.PaddingX(7), s.PaddingY(1), s.Radius(99), s.BorderWidth(1),
 		s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent), s.FontSize(11),
 	)
+	duplicateBadgeStyle = s.Of(
+		s.PaddingX(7), s.PaddingY(1), s.Radius(99), s.BorderWidth(1),
+		s.BorderColor(s.Palette.Warning), s.TextColor(s.Palette.Warning), s.FontSize(11),
+	)
 )
 
 type bannerMsg struct {
@@ -75,6 +79,7 @@ type uiModel struct {
 	banner            *ui.Signal[bannerMsg]
 	settingsMsg       *ui.Signal[settingsMsg]
 	pendingSwitchBack *ui.Signal[string]
+	deleteTarget      *ui.Signal[string]
 	profiles          *ui.Signal[[]profileInfo]
 	exitOptions       *ui.Signal[[]string]
 	exitLabels        *ui.Signal[map[string]string]
@@ -116,6 +121,7 @@ func newUIModel(ctrl appController, avatars *avatarCache) *uiModel {
 		banner:            ui.NewSignal(bannerMsg{}),
 		settingsMsg:       ui.NewSignal(settingsMsg{}),
 		pendingSwitchBack: ui.NewSignal(""),
+		deleteTarget:      ui.NewSignal(""),
 		profiles:          ui.NewSignalFunc([]profileInfo(nil), func(a, b []profileInfo) bool { return slices.Equal(a, b) }),
 		exitOptions:       ui.NewSignalFunc([]string(nil), slices.Equal),
 		exitLabels:        ui.NewSignalFunc(map[string]string(nil), func(a, b map[string]string) bool { return maps.Equal(a, b) }),
@@ -740,6 +746,7 @@ func (m *uiModel) view() {
 			m.diagnosticsView()
 		})
 	})
+	m.deleteDialogView(c)
 }
 
 func (m *uiModel) installPolling(c *ui.Context) {
@@ -958,6 +965,9 @@ func (m *uiModel) accountsView(c *ui.Context) {
 			})
 		})
 		ui.Text("新增身份会先切换到未登录的新配置；登录失败或取消时可切回原身份。Auth Key 仅用于本次登录请求，不会保存。").Style(hintStyle)
+		ui.Show(func() bool { return len(m.profiles.Get()) > 1 }, func() {
+			ui.Text("当前身份不能删除；如需删除当前身份，请先切换到其他身份。").Style(hintStyle)
+		})
 	})
 }
 
@@ -974,20 +984,131 @@ func (m *uiModel) profileRow(c *ui.Context, p profileInfo) {
 				if p.Current {
 					ui.Text("当前").Style(badgeStyle)
 				}
+				ui.Show(func() bool { return profileIsDuplicate(m.profiles.Get(), p.ID) }, func() {
+					ui.Text("可能重复").Style(duplicateBadgeStyle)
+				})
 			})
 			ui.Text(profileSubtitle(p)).Style(hintStyle)
+			ui.Text("ID: " + shortProfileID(p.ID)).Style(hintStyle)
 			if !p.LoggedIn {
 				ui.Text("未登录").Style(hintStyle)
 			}
 		})
-		label := "切换"
-		if p.Current {
-			label = "当前"
-		}
-		ui.Button(label).Disabled(func() bool { return m.busy.Get() || p.Current }).OnClick(func() {
-			m.switchProfile(c, p.ID)
+		ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			label := "切换"
+			if p.Current {
+				label = "当前"
+			}
+			ui.Button(label).Disabled(func() bool { return m.busy.Get() || p.Current }).OnClick(func() {
+				m.switchProfile(c, p.ID)
+			})
+			if !p.Current {
+				ui.Button("删除").Style(s.TextColor(s.Palette.Danger)).Disabled(func() bool { return m.busy.Get() }).OnClick(func() {
+					m.deleteTarget.Set(p.ID)
+				})
+			}
 		})
 	})
+}
+
+func (m *uiModel) deleteDialogView(c *ui.Context) {
+	ui.DialogFor(m.deleteTarget, func(id string, _ ui.Element) {
+		ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+			ui.Text("删除身份？").Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.Text(fmt.Sprintf("将删除身份（ID: %s）。删除后该身份的本地配置和数据会被移除，需要重新登录才能恢复。", shortProfileID(id))).Style(hintStyle)
+			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
+				ui.Button("取消").OnClick(func() {
+					m.deleteTarget.Set("")
+				})
+				ui.Button("确认删除").Style(s.TextColor(s.Palette.Danger)).OnClick(func() {
+					m.deleteTarget.Set("")
+					m.confirmDeleteProfile(c, id)
+				})
+			})
+		})
+	})
+}
+
+func (m *uiModel) confirmDeleteProfile(c *ui.Context, id string) {
+	if id == "" || m.busy.Peek() {
+		return
+	}
+	m.runAsync(c, func(ctx context.Context) error {
+		return m.ctrl.DeleteProfile(ctx, id)
+	}, func(err error) {
+		if err != nil {
+			m.showBanner(c, err.Error(), "error", false)
+			m.refresh(c, true, false, nil)
+			return
+		}
+		if m.pendingSwitchBack.Peek() == id {
+			m.pendingSwitchBack.Set("")
+		}
+		m.refresh(c, true, true, func(ok bool) {
+			if ok {
+				m.showBanner(c, "已删除身份。", "ok", true)
+			}
+		})
+	})
+}
+
+func profileIdentityKey(p profileInfo) string {
+	login := strings.ToLower(strings.TrimSpace(p.LoginName))
+	tailnet := strings.ToLower(strings.TrimSpace(p.Tailnet))
+	control := strings.ToLower(strings.TrimRight(strings.TrimSpace(p.ControlURL), "/"))
+	if login == "" && tailnet == "" && control == "" {
+		return ""
+	}
+	if control == "" {
+		control = strings.ToLower(ipn.DefaultControlURL)
+	}
+	return login + "\x00" + tailnet + "\x00" + control
+}
+
+func profileIsDuplicate(profiles []profileInfo, id string) bool {
+	key := ""
+	for _, p := range profiles {
+		if p.ID == id {
+			key = profileIdentityKey(p)
+			break
+		}
+	}
+	if key == "" {
+		return false
+	}
+	n := 0
+	for _, p := range profiles {
+		if profileIdentityKey(p) == key {
+			n++
+		}
+	}
+	return n > 1
+}
+
+func duplicateProfileKeys(profiles []profileInfo) map[string]bool {
+	counts := make(map[string]int)
+	for _, p := range profiles {
+		key := profileIdentityKey(p)
+		if key != "" {
+			counts[key]++
+		}
+	}
+	duplicates := make(map[string]bool)
+	for key, n := range counts {
+		if n > 1 {
+			duplicates[key] = true
+		}
+	}
+	return duplicates
+}
+
+func shortProfileID(id string) string {
+	id = strings.TrimSpace(id)
+	r := []rune(id)
+	if len(r) <= 8 {
+		return id
+	}
+	return string(r[:8])
 }
 
 func profileTitle(p profileInfo) string {
@@ -1175,7 +1296,7 @@ func (m *uiModel) diagnosticsView() {
 					return st != nil && len(st.Profiles) <= 1
 				}, func() {
 					ui.Text("如果官方客户端有多个身份但这里只显示 1 个：请退出便携版后重新运行 migrate-official.bat（会自动处理 TPM 封装状态）；" +
-						"旧版迁移的便携状态可运行 migrate-official.bat fix-owner 重新归一归属；" +
+						"旧版迁移的便携状态可退出便携版并停止官方服务后运行 migrate-official.bat fix-owner；" +
 						"也可以直接在上方“新增身份 / 登录”中添加账号。").Style(hintStyle)
 				})
 			})

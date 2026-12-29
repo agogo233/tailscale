@@ -39,6 +39,7 @@ type localAPI interface {
 	EditPrefs(ctx context.Context, mp *ipn.MaskedPrefs) (*ipn.Prefs, error)
 	ProfileStatus(ctx context.Context) (ipn.LoginProfile, []ipn.LoginProfile, error)
 	SwitchProfile(ctx context.Context, id ipn.ProfileID) error
+	DeleteProfile(ctx context.Context, id ipn.ProfileID) error
 	SwitchToEmptyProfile(ctx context.Context) error
 	Start(ctx context.Context, opts ipn.Options) error
 	StartLoginInteractive(ctx context.Context) error
@@ -50,6 +51,7 @@ type appController interface {
 	Status(ctx context.Context, peers bool) (*statusResponse, error)
 	Connect(ctx context.Context, wantRunning bool) error
 	SwitchProfile(ctx context.Context, id string) error
+	DeleteProfile(ctx context.Context, id string) error
 	Login(ctx context.Context, controlURL, authKey string) error
 	Relogin(ctx context.Context, authKey string) error
 	SavePrefs(ctx context.Context, req prefsRequest) (*prefsInfo, error)
@@ -329,6 +331,26 @@ func (b *portableBackend) SwitchProfile(ctx context.Context, id string) error {
 	b.mutateMu.Lock()
 	defer b.mutateMu.Unlock()
 	return b.lc.SwitchProfile(ctx, ipn.ProfileID(id))
+}
+
+func (b *portableBackend) DeleteProfile(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("profile id is required")
+	}
+	b.mutateMu.Lock()
+	defer b.mutateMu.Unlock()
+	cur, _, err := b.lc.ProfileStatus(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get current profile: %w", err)
+	}
+	if string(cur.ID) == id {
+		return fmt.Errorf("cannot delete the current profile; switch to another profile first")
+	}
+	if err := b.lc.DeleteProfile(ctx, ipn.ProfileID(id)); err != nil {
+		return fmt.Errorf("failed to delete profile: %w", err)
+	}
+	return nil
 }
 
 func validateControlURL(raw string) (string, error) {

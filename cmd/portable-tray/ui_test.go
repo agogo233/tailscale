@@ -37,6 +37,9 @@ type fakeController struct {
 	switchNext  map[string]*statusResponse
 	switchCalls []string
 
+	deleteErr   error
+	deleteCalls []string
+
 	loginErr   error
 	loginNext  *statusResponse
 	loginCalls []loginCall
@@ -93,6 +96,13 @@ func (f *fakeController) SwitchProfile(_ context.Context, id string) error {
 	return nil
 }
 
+func (f *fakeController) DeleteProfile(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCalls = append(f.deleteCalls, id)
+	return f.deleteErr
+}
+
 func (f *fakeController) Login(_ context.Context, controlURL, authKey string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -130,6 +140,12 @@ func (f *fakeController) snapshot() ([]bool, []string, []loginCall, []prefsReque
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.connectCalls), slices.Clone(f.switchCalls), slices.Clone(f.loginCalls), slices.Clone(f.saveCalls)
+}
+
+func (f *fakeController) deleteSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.deleteCalls)
 }
 
 func testProfile(id, name string, current, loggedIn bool) profileInfo {
@@ -368,5 +384,62 @@ func TestMergeStatusPreservesExitNodes(t *testing.T) {
 	}
 	if got := mergeStatus(nil, st, false); got != st {
 		t.Errorf("mergeStatus(nil prev) returned %p, want %p", got, st)
+	}
+}
+
+func TestUIModelDuplicateProfileMarkerAndDelete(t *testing.T) {
+	st := testStatus()
+	dup := testProfile("p2", "Alice", false, true)
+	st.Profiles = []profileInfo{
+		testProfile("p1", "Alice", true, true),
+		dup,
+	}
+	f := &fakeController{status: st}
+	model := newUIModel(f, nil)
+	tt := newModelTester(t, model, 1100, 1800)
+
+	waitFor(t, tt, func() bool {
+		return tt.HasText("可能重复") && tt.HasText("ID: p2")
+	})
+	if err := tt.Click("删除"); err != nil {
+		t.Fatalf("click delete: %v", err)
+	}
+	waitFor(t, tt, func() bool {
+		return model.deleteTarget.Peek() == "p2" && tt.HasText("删除身份？")
+	})
+	if err := tt.Click("确认删除"); err != nil {
+		t.Fatalf("click confirm delete: %v", err)
+	}
+	waitFor(t, tt, func() bool { return len(f.deleteSnapshot()) > 0 })
+	if got := f.deleteSnapshot(); !slices.Equal(got, []string{"p2"}) {
+		t.Errorf("DeleteProfile calls = %v, want [p2]", got)
+	}
+}
+
+func TestProfileIdentityDuplicateHelpers(t *testing.T) {
+	p1 := profileInfo{ID: "abcdef1234567890", LoginName: "Alice@Example.com", Tailnet: "Example", ControlURL: "https://Control.Example/"}
+	p2 := profileInfo{ID: "fedcba0987654321", LoginName: "alice@example.com", Tailnet: "example", ControlURL: "https://control.example"}
+	p3 := profileInfo{ID: "p3", LoginName: "bob@example.com", Tailnet: "example", ControlURL: "https://control.example"}
+	pDefault := profileInfo{ID: "p5", LoginName: "carol@example.com", Tailnet: "example"}
+	pDefaultExplicit := profileInfo{ID: "p6", LoginName: "carol@example.com", Tailnet: "example", ControlURL: ipn.DefaultControlURL}
+	unlogged := profileInfo{ID: "p4"}
+	dups := duplicateProfileKeys([]profileInfo{p1, p2, p3, pDefault, pDefaultExplicit, unlogged})
+	if !dups[profileIdentityKey(p1)] || !dups[profileIdentityKey(p2)] {
+		t.Errorf("expected duplicate keys for p1/p2: %+v", dups)
+	}
+	if dups[profileIdentityKey(p3)] || dups[profileIdentityKey(unlogged)] {
+		t.Errorf("unexpected duplicate keys: %+v", dups)
+	}
+	if !dups[profileIdentityKey(pDefault)] || !dups[profileIdentityKey(pDefaultExplicit)] {
+		t.Errorf("expected duplicate keys for default control URL: %+v", dups)
+	}
+	if !profileIsDuplicate([]profileInfo{p1, p2, p3}, "p1") || profileIsDuplicate([]profileInfo{p1, p2, p3}, "p3") {
+		t.Error("profileIsDuplicate mismatch")
+	}
+	if got := shortProfileID(p1.ID); got != "abcdef12" {
+		t.Errorf("shortProfileID = %q, want abcdef12", got)
+	}
+	if got := shortProfileID("p2"); got != "p2" {
+		t.Errorf("shortProfileID short = %q, want p2", got)
 	}
 }

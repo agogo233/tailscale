@@ -123,13 +123,19 @@ Tailscale Windows amd64 便携版说明
     "tailscale login --login-server ..." 分别创建身份，
     "tailscale up --login-server ... --force-reauth" 只会在当前身份上更换
     控制器，不会新增身份；仍只有 1 个时可在管理窗口新增身份登录
-  - 查看便携状态当前身份列表（只读，不修改状态，无需管理员权限）:
+  - 查看便携状态当前身份列表（只读，不修改状态，无需管理员权限，显示 ID/Key/
+    ControlURL）:
        migrate-official.bat inspect
-  - 若旧版迁移后的便携状态缺少身份或归属不正确，退出便携模式后以管理员运行:
+  - 若旧版迁移后的便携状态缺少身份或归属不正确，退出便携模式并停止官方
+    Tailscale 服务后，以管理员运行:
        migrate-official.bat fix-owner
     会自动解封 TPM 封装状态并重新归一 SID（备份为
     state\tailscaled.state.owner.bak）；迁移与修正日志见 state\migrate.log
     （state\tailscaled.state 与各 .bak 含机器/节点密钥，请妥善保管目录）
+  - 迁移、归属修正与状态检查均由 portable-tray.exe 内置完成，不依赖 PowerShell
+  - 账号列表会显示每个身份的短 ID；登录名、Tailnet 与控制服务器相同的身份会标注
+    “可能重复”。非当前身份可点击“删除”并二次确认后移除本地配置（需重新登录才能
+    恢复）；当前身份不能直接删除，请先切换到其他身份
   - 便携状态是独立副本: 便携模式下的变更不会自动同步回官方状态
   - 切回官方客户端: 先退出便携模式（托盘“退出”或 down 并关窗），确认官方
     服务处于停止状态，备份原 server-state.conf 后将 state\tailscaled.state
