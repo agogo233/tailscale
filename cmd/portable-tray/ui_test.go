@@ -433,7 +433,7 @@ func TestProfileIdentityDuplicateHelpers(t *testing.T) {
 	if !dups[profileIdentityKey(pDefault)] || !dups[profileIdentityKey(pDefaultExplicit)] {
 		t.Errorf("expected duplicate keys for default control URL: %+v", dups)
 	}
-	if !profileIsDuplicate([]profileInfo{p1, p2, p3}, "p1") || profileIsDuplicate([]profileInfo{p1, p2, p3}, "p3") {
+	if !profileIsDuplicate([]profileInfo{p1, p2, p3}, p1.ID) || profileIsDuplicate([]profileInfo{p1, p2, p3}, p3.ID) {
 		t.Error("profileIsDuplicate mismatch")
 	}
 	if got := shortProfileID(p1.ID); got != "abcdef12" {
