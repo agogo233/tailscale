@@ -47,6 +47,10 @@ var (
 		s.PaddingX(7), s.PaddingY(1), s.Radius(99), s.BorderWidth(1),
 		s.BorderColor(s.Palette.Warning), s.TextColor(s.Palette.Warning), s.FontSize(11),
 	)
+	offlineBadgeStyle = s.Of(
+		s.PaddingX(7), s.PaddingY(1), s.Radius(99), s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border), s.TextColor(s.Palette.TextMuted), s.FontSize(11),
+	)
 )
 
 type bannerMsg struct {
@@ -82,6 +86,7 @@ type uiModel struct {
 	pendingSwitchBack *ui.Signal[string]
 	deleteTarget      *ui.Signal[string]
 	profiles          *ui.Signal[[]profileInfo]
+	peers             *ui.Signal[[]peerInfo]
 	exitOptions       *ui.Signal[[]string]
 	exitLabels        *ui.Signal[map[string]string]
 	exitSelected      *ui.Signal[string]
@@ -131,6 +136,7 @@ func newUIModel(ctrl appController, avatars *avatarCache) *uiModel {
 		pendingSwitchBack: ui.NewSignal(""),
 		deleteTarget:      ui.NewSignal(""),
 		profiles:          ui.NewSignalFunc([]profileInfo(nil), func(a, b []profileInfo) bool { return slices.Equal(a, b) }),
+		peers:             ui.NewSignalFunc([]peerInfo(nil), func(a, b []peerInfo) bool { return reflect.DeepEqual(a, b) }),
 		exitOptions:       ui.NewSignalFunc([]string(nil), slices.Equal),
 		exitLabels:        ui.NewSignalFunc(map[string]string(nil), func(a, b map[string]string) bool { return maps.Equal(a, b) }),
 		exitSelected:      ui.NewSignal(""),
@@ -239,6 +245,7 @@ func (m *uiModel) applyStatus(st *statusResponse, forceSettings bool) {
 	profileChanged := old == nil || old.CurrentProfileID != st.CurrentProfileID
 	m.status.Set(st)
 	m.profiles.Set(st.Profiles)
+	m.peers.Set(st.Peers)
 	if m.pendingSwitchBack.Peek() != "" && st.CurrentLoggedIn {
 		m.pendingSwitchBack.Set("")
 	}
@@ -387,6 +394,7 @@ func mergeStatus(prev, st *statusResponse, peers bool) *statusResponse {
 	merged.ExitNodes = prev.ExitNodes
 	merged.SuggestedExitID = prev.SuggestedExitID
 	merged.SuggestedExitName = prev.SuggestedExitName
+	merged.Peers = prev.Peers
 	return &merged
 }
 
@@ -749,6 +757,7 @@ func (m *uiModel) view() {
 			m.headerView(c)
 			m.bannerView()
 			m.statusView(c)
+			m.peersView()
 			m.accountsView(c)
 			m.settingsView(c)
 			m.diagnosticsView()
@@ -852,6 +861,11 @@ func (m *uiModel) statusView(c *ui.Context) {
 						return "Tailnet：" + st.Tailnet
 					})
 				})
+				ui.Show(func() bool { return len(m.peers.Get()) > 0 }, func() {
+					ui.Text(func() string {
+						return "连接路径：" + peerPathSummary(m.peers.Get())
+					}).Style(hintStyle)
+				})
 				ui.Show(func() bool { st := m.status.Get(); return st != nil && st.ControlURL != "" }, func() {
 					ui.Text(func() string {
 						st := m.status.Get()
@@ -913,6 +927,49 @@ func (m *uiModel) statusView(c *ui.Context) {
 				return st == nil || len(st.TailscaleIPs) == 0
 			}).OnClick(func() { m.copyTailscaleIP(c) })
 		})
+	})
+}
+
+func (m *uiModel) peersView() {
+	ui.Column().Style(cardStyle).Children(func() {
+		ui.Text("节点").Style(sectionTitleStyle)
+		ui.Show(func() bool { return len(m.peers.Get()) == 0 }, func() {
+			ui.Text("暂无节点。连接并登录后，这里会显示 tailnet 内其他节点的在线与连接路径状态。").Style(hintStyle)
+		})
+		ui.For(m.peers, func(p peerInfo) string {
+			if p.ID == "" {
+				return p.Name + "|" + strings.Join(p.TailscaleIPs, ",")
+			}
+			return p.ID
+		}, func(p peerInfo) {
+			m.peerRow(p)
+		})
+	})
+}
+
+func (m *uiModel) peerRow(p peerInfo) {
+	dot := "●"
+	dotColor := s.Palette.Success
+	if !p.Online {
+		dot = "○"
+		dotColor = s.Palette.TextMuted
+	}
+	ui.Row().Style(profileRowStyle).Children(func() {
+		ui.Text(dot).Style(s.TextColor(dotColor), s.FontSize(12))
+		ui.Column().Style(s.Grow(1), s.Gap(2), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text(p.Name).Style(s.FontWeight(s.Semibold))
+				if p.Online {
+					ui.Text("在线").Style(badgeStyle)
+				} else {
+					ui.Text("离线").Style(offlineBadgeStyle)
+				}
+			})
+			if len(p.TailscaleIPs) > 0 {
+				ui.Text(strings.Join(p.TailscaleIPs, ", ")).Style(hintStyle)
+			}
+		})
+		ui.Text(peerPath(p)).Style(hintStyle)
 	})
 }
 
@@ -1119,6 +1176,67 @@ func shortProfileID(id string) string {
 		return id
 	}
 	return string(r[:8])
+}
+
+// peerPath returns the human-readable data-plane path label for a peer.
+// It mirrors the official CLI/HTML status semantics: a peer only reports a
+// concrete path (direct/relay/peer-relay) while Active; Relay is a
+// persistent home-DERP region and must not be treated as "currently
+// relaying" on its own.
+func peerPath(p peerInfo) string {
+	if !p.Online {
+		if p.LastSeen.IsZero() {
+			return "离线"
+		}
+		return "离线 · 最后见 " + lastSeenFmt(p.LastSeen)
+	}
+	switch {
+	case p.Active && p.CurAddr != "":
+		return "直连 " + p.CurAddr
+	case p.Active && p.PeerRelay != "":
+		return "节点中继 " + p.PeerRelay
+	case p.Active && p.Relay != "":
+		return "中继 " + p.Relay
+	default:
+		return "未建立"
+	}
+}
+
+func peerPathSummary(peers []peerInfo) string {
+	var direct, relay, peerRelay, pending, offline int
+	for _, p := range peers {
+		if !p.Online {
+			offline++
+			continue
+		}
+		switch {
+		case p.Active && p.CurAddr != "":
+			direct++
+		case p.Active && p.PeerRelay != "":
+			peerRelay++
+		case p.Active && p.Relay != "":
+			relay++
+		default:
+			pending++
+		}
+	}
+	return fmt.Sprintf("直连 %d · 中继 %d · 节点中继 %d · 未建立 %d · 离线 %d",
+		direct, relay, peerRelay, pending, offline)
+}
+
+func lastSeenFmt(t time.Time) string {
+	d := time.Since(t)
+	if d < time.Minute {
+		d = time.Minute
+	}
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+	}
 }
 
 func profileTitle(p profileInfo) string {

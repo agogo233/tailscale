@@ -105,6 +105,18 @@ type exitNodeInfo struct {
 	Current bool   `json:"current"`
 }
 
+type peerInfo struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	TailscaleIPs []string  `json:"tailscaleIPs,omitempty"`
+	Online       bool      `json:"online"`
+	Active       bool      `json:"active"`
+	Relay        string    `json:"relay,omitempty"`
+	PeerRelay    string    `json:"peerRelay,omitempty"`
+	CurAddr      string    `json:"curAddr,omitempty"`
+	LastSeen     time.Time `json:"lastSeen"`
+}
+
 type statusResponse struct {
 	BackendState       string         `json:"backendState"`
 	HaveNodeKey        bool           `json:"haveNodeKey"`
@@ -121,6 +133,7 @@ type statusResponse struct {
 	Profiles           []profileInfo  `json:"profiles"`
 	Prefs              *prefsInfo     `json:"prefs,omitempty"`
 	ExitNodes          []exitNodeInfo `json:"exitNodes,omitempty"`
+	Peers              []peerInfo     `json:"peers,omitempty"`
 	SuggestedExitID    string         `json:"suggestedExitNodeID,omitempty"`
 	SuggestedExitName  string         `json:"suggestedExitNodeName,omitempty"`
 	CurrentSID         string         `json:"currentSID"`
@@ -182,6 +195,7 @@ func (b *portableBackend) Status(ctx context.Context, usePeers bool) (*statusRes
 	}
 	if usePeers {
 		resp.ExitNodes, resp.SuggestedExitID, resp.SuggestedExitName = b.exitNodes(ctx, st, prefs.ExitNodeID)
+		resp.Peers = b.peers(st)
 	}
 	return resp, nil
 }
@@ -280,11 +294,16 @@ func (b *portableBackend) exitNodes(ctx context.Context, st *ipnstate.Status, cu
 				Current: isCurrent,
 			})
 		}
-		sort.Slice(nodes, func(i, j int) bool {
+		sort.SliceStable(nodes, func(i, j int) bool {
 			if nodes[i].Online != nodes[j].Online {
 				return nodes[i].Online
 			}
-			return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name)
+			a := strings.ToLower(nodes[i].Name)
+			b := strings.ToLower(nodes[j].Name)
+			if a != b {
+				return a < b
+			}
+			return nodes[i].ID < nodes[j].ID
 		})
 	}
 	if currentID != "" && !foundCurrent {
@@ -307,6 +326,60 @@ func (b *portableBackend) exitNodes(ctx context.Context, st *ipnstate.Status, cu
 		}
 	}
 	return nodes, suggestedID, suggestedName
+}
+
+func (b *portableBackend) peers(st *ipnstate.Status) []peerInfo {
+	if st == nil {
+		return nil
+	}
+	peers := make([]peerInfo, 0, len(st.Peer))
+	for _, ps := range st.Peer {
+		if ps == nil || ps.ShareeNode {
+			continue
+		}
+		peers = append(peers, peerInfoFromStatus(ps, st))
+	}
+	sort.SliceStable(peers, func(i, j int) bool {
+		if peers[i].Online != peers[j].Online {
+			return peers[i].Online
+		}
+		a := strings.ToLower(peers[i].Name)
+		b := strings.ToLower(peers[j].Name)
+		if a != b {
+			return a < b
+		}
+		return peers[i].ID < peers[j].ID
+	})
+	return peers
+}
+
+func peerInfoFromStatus(ps *ipnstate.PeerStatus, st *ipnstate.Status) peerInfo {
+	suffix := ""
+	if st.CurrentTailnet != nil {
+		suffix = st.CurrentTailnet.MagicDNSSuffix
+	}
+	name := dnsname.TrimSuffix(ps.DNSName, suffix)
+	if name == "" {
+		name = ps.HostName
+	}
+	if name == "" {
+		name = string(ps.ID)
+	}
+	ips := make([]string, 0, len(ps.TailscaleIPs))
+	for _, ip := range ps.TailscaleIPs {
+		ips = append(ips, ip.String())
+	}
+	return peerInfo{
+		ID:           string(ps.ID),
+		Name:         name,
+		TailscaleIPs: ips,
+		Online:       ps.Online,
+		Active:       ps.Active,
+		Relay:        ps.Relay,
+		PeerRelay:    ps.PeerRelay,
+		CurAddr:      ps.CurAddr,
+		LastSeen:     ps.LastSeen,
+	}
 }
 
 func (b *portableBackend) Connect(ctx context.Context, wantRunning bool) error {

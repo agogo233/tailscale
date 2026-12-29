@@ -443,3 +443,69 @@ func TestProfileIdentityDuplicateHelpers(t *testing.T) {
 		t.Errorf("shortProfileID short = %q, want p2", got)
 	}
 }
+
+func TestPeerPathAndSummary(t *testing.T) {
+	cases := []struct {
+		in   peerInfo
+		want string
+	}{
+		{peerInfo{Online: false}, "离线"},
+		{peerInfo{Online: false, LastSeen: time.Now().Add(-90 * time.Minute)}, "离线 · 最后见 1 小时前"},
+		{peerInfo{Online: true}, "未建立"},
+		{peerInfo{Online: true, Active: false, CurAddr: "203.0.113.5:41641"}, "未建立"},
+		{peerInfo{Online: true, Active: false, Relay: "sfo"}, "未建立"},
+		{peerInfo{Online: true, Active: true, CurAddr: "203.0.113.5:41641", Relay: "nyc"}, "直连 203.0.113.5:41641"},
+		{peerInfo{Online: true, Active: true, PeerRelay: "198.51.100.2:3478:17"}, "节点中继 198.51.100.2:3478:17"},
+		{peerInfo{Online: true, Active: true, Relay: "sfo"}, "中继 sfo"},
+	}
+	for _, tc := range cases {
+		if got := peerPath(tc.in); got != tc.want {
+			t.Errorf("peerPath(%+v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	peers := []peerInfo{
+		{ID: "a", Online: true, Active: true, CurAddr: "203.0.113.5:41641"},
+		{ID: "b", Online: true, Active: true, Relay: "nyc"},
+		{ID: "c", Online: true, Active: true, PeerRelay: "198.51.100.2:3478:5"},
+		{ID: "d", Online: true},
+		{ID: "e", Online: false},
+		{ID: "f", Online: false},
+	}
+	want := "直连 1 · 中继 1 · 节点中继 1 · 未建立 1 · 离线 2"
+	if got := peerPathSummary(peers); got != want {
+		t.Errorf("peerPathSummary = %q, want %q", got, want)
+	}
+	if got := peerPathSummary(nil); got != "直连 0 · 中继 0 · 节点中继 0 · 未建立 0 · 离线 0" {
+		t.Errorf("empty summary = %q", got)
+	}
+}
+
+func TestUIModelPeersViewEmptyState(t *testing.T) {
+	f := &fakeController{status: testStatus()}
+	model := newUIModel(f, nil)
+	tt := newModelTester(t, model, 1100, 2200)
+	waitFor(t, tt, func() bool {
+		return tt.HasText("暂无节点")
+	})
+}
+
+func TestUIModelPeersView(t *testing.T) {
+	initial := testStatus()
+	initial.BackendState = ipn.Running.String()
+	initial.Peers = []peerInfo{
+		{ID: "a", Name: "alpha", TailscaleIPs: []string{"100.64.0.10"}, Online: true, Active: true, CurAddr: "203.0.113.5:41641", Relay: "nyc"},
+		{ID: "e", Name: "echo", TailscaleIPs: []string{"100.64.0.14"}, Online: false, LastSeen: time.Now().Add(-2 * time.Hour)},
+	}
+	f := &fakeController{status: initial}
+	model := newUIModel(f, nil)
+	tt := newModelTester(t, model, 1100, 2600)
+	waitFor(t, tt, func() bool {
+		return tt.HasText("alpha") && tt.HasText("直连 203.0.113.5:41641") &&
+			tt.HasText("离线 · 最后见 2 小时前") &&
+			tt.HasText("连接路径：直连 1 · 中继 0 · 节点中继 0 · 未建立 0 · 离线 1")
+	})
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+}

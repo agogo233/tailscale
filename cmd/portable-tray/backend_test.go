@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn"
@@ -544,6 +545,121 @@ func TestStatusBuildsProfilesAndExitNodes(t *testing.T) {
 	}
 	if len(st.ExitNodes) != 0 {
 		t.Errorf("without peers exit nodes = %+v", st.ExitNodes)
+	}
+}
+
+func testNodeKeys(t *testing.T, n int) []key.NodePublic {
+	t.Helper()
+	keys := make([]key.NodePublic, 0, n)
+	for i := 0; i < n; i++ {
+		keys = append(keys, key.NewNode().Public())
+	}
+	return keys
+}
+
+func TestStatusPeers(t *testing.T) {
+	ctx := context.Background()
+	keys := testNodeKeys(t, 6)
+	direct := &ipnstate.PeerStatus{
+		ID:           "peer-direct",
+		DNSName:      "alpha.tailnet.example.",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+		Online:       true,
+		Active:       true,
+		CurAddr:      "203.0.113.5:41641",
+		Relay:        "nyc",
+	}
+	relay := &ipnstate.PeerStatus{
+		ID:           "peer-relay",
+		DNSName:      "bravo.tailnet.example.",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.11")},
+		Online:       true,
+		Active:       true,
+		Relay:        "sfo",
+	}
+	peerRelay := &ipnstate.PeerStatus{
+		ID:           "peer-bridge",
+		HostName:     "charlie-host",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.12")},
+		Online:       true,
+		Active:       true,
+		PeerRelay:    "198.51.100.2:3478:17",
+	}
+	idle := &ipnstate.PeerStatus{
+		ID:      "peer-idle",
+		DNSName: "delta.tailnet.example.",
+		Online:  true,
+	}
+	offline := &ipnstate.PeerStatus{
+		ID:       "peer-offline",
+		DNSName:  "echo.tailnet.example.",
+		Online:   false,
+		LastSeen: time.Now().Add(-2 * time.Hour),
+	}
+	sharee := &ipnstate.PeerStatus{
+		ID:         "peer-sharee",
+		DNSName:    "foxtrot.tailnet.example.",
+		Online:     true,
+		ShareeNode: true,
+	}
+	f := &fakeLocalAPI{
+		status: &ipnstate.Status{
+			BackendState:   ipn.Running.String(),
+			CurrentTailnet: &ipnstate.TailnetStatus{Name: "tailnet", MagicDNSSuffix: "tailnet.example"},
+			Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+				keys[0]: direct,
+				keys[1]: relay,
+				keys[2]: peerRelay,
+				keys[3]: idle,
+				keys[4]: offline,
+				keys[5]: sharee,
+			},
+		},
+		prefs: &ipn.Prefs{},
+	}
+	b := newPortableBackend(f)
+	st, err := b.Status(ctx, true)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(st.Peers) != 5 {
+		t.Fatalf("Peers = %d, want 5 (ShareeNode excluded): %+v", len(st.Peers), st.Peers)
+	}
+	if st.Peers[0].Name != "alpha" || st.Peers[3].Name != "delta" {
+		t.Errorf("online peer ordering = %+v", st.Peers)
+	}
+	if st.Peers[4].ID != "peer-offline" {
+		t.Errorf("offline peer should sort last: %+v", st.Peers)
+	}
+	got := make(map[string]peerInfo, len(st.Peers))
+	for _, p := range st.Peers {
+		got[p.ID] = p
+	}
+	if p := got["peer-direct"]; p.CurAddr != "203.0.113.5:41641" || p.Relay != "nyc" || !p.Active || !p.Online {
+		t.Errorf("direct peer = %+v", p)
+	}
+	if p := got["peer-relay"]; p.Relay != "sfo" || p.CurAddr != "" || p.PeerRelay != "" {
+		t.Errorf("relay peer = %+v", p)
+	}
+	if p := got["peer-bridge"]; p.PeerRelay != "198.51.100.2:3478:17" || p.Name != "charlie-host" {
+		t.Errorf("peer-relay peer = %+v (HostName fallback expected)", p)
+	}
+	if p := got["peer-idle"]; p.Active || p.Online != true {
+		t.Errorf("idle peer = %+v", p)
+	}
+	if p := got["peer-offline"]; p.Online || p.LastSeen.IsZero() {
+		t.Errorf("offline peer = %+v", p)
+	}
+	if _, ok := got["peer-sharee"]; ok {
+		t.Errorf("sharee node should be excluded from Peers")
+	}
+
+	st, err = b.Status(ctx, false)
+	if err != nil {
+		t.Fatalf("Status without peers: %v", err)
+	}
+	if len(st.Peers) != 0 {
+		t.Errorf("without peers Peers = %+v", st.Peers)
 	}
 }
 

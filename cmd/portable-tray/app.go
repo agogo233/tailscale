@@ -124,6 +124,16 @@ func runGUI(model *uiModel, lc *local.Client, ctx context.Context, cancel contex
 		} else {
 			tray = t
 			mygo.App.OnWindowAllClosed(func() {})
+			var lastClick time.Time
+			tray.OnClick(func() {
+				now := time.Now()
+				if isDoubleClick(lastClick, now) {
+					lastClick = time.Time{}
+					showWindow()
+				} else {
+					lastClick = now
+				}
+			})
 			tray.OnMenuWillOpen(func() {
 				if tray != nil {
 					tray.SetMenu(buildTrayMenu(model, showWindow))
@@ -184,4 +194,20 @@ func runGUI(model *uiModel, lc *local.Client, ctx context.Context, cancel contex
 	}
 	cleanup()
 	return err
+}
+
+// doubleClickWindow is the maximum gap between two tray left-clicks that
+// still counts as a double click. Windows delivers a double click as two
+// separate wmLButtonUp messages (mygo has no dedicated double-click
+// event), so we compare click timestamps on the main thread where OnClick
+// is delivered. The fixed window matches the default Windows double-click
+// interval; users with a much slower OS setting may need to click faster.
+const doubleClickWindow = 500 * time.Millisecond
+
+func isDoubleClick(last, now time.Time) bool {
+	if last.IsZero() {
+		return false
+	}
+	d := now.Sub(last)
+	return d >= 0 && d <= doubleClickWindow
 }
