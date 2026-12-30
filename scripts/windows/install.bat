@@ -33,6 +33,18 @@ rem "sc query" can only mean "not running"; its stderr is discarded above.
 sc query Tailscale 2>nul | findstr /C:"RUNNING" >nul 2>&1
 if not errorlevel 1 goto already_running
 
+rem Re-enable the autostart type if the service was disabled, for example
+rem by migrate-official.bat; "net start" refuses to start a disabled service.
+sc qc Tailscale 2>nul | findstr /C:"DISABLED" >nul 2>&1
+if not errorlevel 1 goto reenable
+goto start_service
+
+:reenable
+echo Re-enabling the Tailscale service autostart...
+sc config Tailscale start= auto
+if errorlevel 1 goto reenable_failed
+
+:start_service
 echo Starting the Tailscale service...
 net start Tailscale
 set _tries=0
@@ -49,6 +61,11 @@ echo The Tailscale service is running.
 goto done
 
 :already_running
+rem Re-enable the autostart type even when the service is running if it was
+rem disabled (for example by migrate-official.bat), so it starts again after
+rem a reboot. Changing the start type does not affect the running service.
+sc qc Tailscale 2>nul | findstr /C:"DISABLED" >nul 2>&1
+if not errorlevel 1 goto reenable
 echo The Tailscale service is already running.
 
 :done
@@ -89,5 +106,11 @@ echo Current service state:
 sc query Tailscale 2>nul
 echo If the service was registered from an older folder, run "sc delete Tailscale"
 echo and re-run this script. Otherwise, check Event Viewer, Windows Logs, System.
+pause
+exit /b 1
+
+:reenable_failed
+echo ERROR: Could not re-enable the Tailscale service (sc config start= auto failed).
+echo Check the service state in Event Viewer, Windows Logs, System.
 pause
 exit /b 1
