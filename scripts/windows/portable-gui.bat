@@ -43,17 +43,10 @@ echo       while portable mode is running.
 echo.
 :service_check_done
 
-rem If this directory already has a running portable-tray, just activate it
-rem through the single-instance lock without touching its tailscaled.
-powershell -NoProfile -Command "$p = Get-Process portable-tray -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { exit 0 } else { exit 1 }"
-if not errorlevel 1 (
-  echo Portable tray is already running; focusing the existing window...
-  start "" "%~dp0portable-tray.exe" %TRAY_FLAG%
-  exit /b 0
-)
-
-rem Kill only tailscaled.exe whose executable path is inside this directory.
-powershell -NoProfile -Command "$p = Get-Process tailscaled -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith('%~dp0', 'OrdinalIgnoreCase') }; if ($p) { $p | Stop-Process -Force; Write-Host 'Killed leftover tailscaled.exe from this directory' }"
+rem A second launch of portable-tray.exe just activates the running instance
+rem through its single-instance lock, so no process checks are needed here.
+rem A stray tailscaled occupying the local API is refused by portable-tray
+rem itself when it starts.
 
 echo Starting portable tray...
 start "" "%~dp0portable-tray.exe" %TRAY_FLAG%

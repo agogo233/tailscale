@@ -57,7 +57,7 @@ Tailscale Windows amd64 便携版说明
   2. 以管理员身份运行 portable-gui.bat
      - 默认使用 wintun 虚拟网卡（需要同目录的 wintun.dll）
      - 或运行 portable-gui.bat userspace 改用用户态网络
-     - 不再接受端口参数；传入第二个参数会提示用法错误
+     - 只接受可选的 userspace 参数；传入其他参数会提示用法错误
   3. 启动后:
      - 无任何控制台窗口常驻; tailscaled 在后台运行
      - 打开原生管理窗口；关闭窗口只是隐藏到系统托盘，后台继续运行
@@ -89,8 +89,10 @@ Tailscale Windows amd64 便携版说明
   - 与方案 B 不可同时运行
   - 日志: state\portable-tray.log（助手）、state\tailscaled.log（守护进程）；
     MyGo 窗口状态/缓存/日志分别位于 state\mygo\、state\mygo-cache\、state\mygo-logs\
-  - 若 portable-tray 被强制终止，tailscaled 可能残留; 下次运行
-    portable-gui.bat 会自动检测并清理本目录的残留进程
+  - portable-tray 通过 Windows 任务集(Job Object)管理其 tailscaled:
+    正常情况下即使 portable-tray.exe 被强制终止, 系统也会随之结束 tailscaled, 不留残留
+  - 若本机还有其他 tailscaled 占用本地管道(如官方服务未停), portable-tray
+    启动时会检测到并提示先停止它
   - 若本机已安装 Tailscale 服务且正在运行、或启动类型未禁用，
     portable-gui.bat 会拒绝启动；先停止并禁用服务自启（保留官方安装，见下文），
     或运行 uninstall.bat

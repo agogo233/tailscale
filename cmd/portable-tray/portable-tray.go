@@ -44,6 +44,7 @@ var (
 	daemonCmd    *exec.Cmd
 	daemonLog    *os.File
 	trayLog      *os.File
+	daemonJob    windows.Handle
 )
 
 func main() {
@@ -97,12 +98,24 @@ func main() {
 
 	localClient = &local.Client{Socket: paths.DefaultTailscaledSocket()}
 
-	daemonCmd, daemonLog, err = startDaemon(base, stateDir, *userspace)
+	// Refuse to start when another tailscaled already serves the local
+	// API (an official service that was not stopped, or a leftover from
+	// an older run): two daemons can share one named-pipe name, and in
+	// that case every LocalAPI call (including cleanup's shutdown
+	// request) may hit the other daemon.
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	if _, probeErr := localClient.StatusWithoutPeers(probeCtx); probeErr == nil {
+		probeCancel()
+		fatalBox("A tailscaled instance is already running (%s). Stop it first, then try again.", paths.DefaultTailscaledSocket())
+	}
+	probeCancel()
+
+	daemonCmd, daemonLog, daemonJob, err = startDaemon(base, stateDir, *userspace)
 	if err != nil {
 		fatalBox("Failed to start tailscaled: %v", err)
 	}
 
-	if err := waitDaemon(localClient, 20*time.Second); err != nil {
+	if err := waitDaemon(localClient, daemonCmd, 20*time.Second); err != nil {
 		cleanup()
 		fatalBox("tailscaled did not become ready: %v", err)
 	}
@@ -122,7 +135,8 @@ func main() {
 
 func cleanup() {
 	cleanupOnce.Do(func() {
-		if daemonCmd != nil && daemonCmd.Process != nil {
+		live := daemonCmd != nil && daemonCmd.Process != nil && !processExited(daemonCmd.Process.Pid)
+		if live {
 			if localClient != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				_, err := localClient.EditPrefs(ctx, &ipn.MaskedPrefs{
@@ -138,8 +152,15 @@ func cleanup() {
 			}
 			daemonCmd.Process.Kill()
 		}
+		if daemonJob != 0 {
+			// Closing the job kills the daemon and any of its
+			// sub-processes that survived the kill above.
+			windows.CloseHandle(daemonJob)
+			daemonJob = 0
+		}
 		if daemonLog != nil {
 			daemonLog.Close()
+			daemonLog = nil
 		}
 	})
 }
@@ -168,7 +189,7 @@ func checkStateDir(dir string) error {
 	return nil
 }
 
-func startDaemon(base, stateDir string, userspace bool) (*exec.Cmd, *os.File, error) {
+func startDaemon(base, stateDir string, userspace bool) (*exec.Cmd, *os.File, windows.Handle, error) {
 	bin := filepath.Join(base, "tailscaled.exe")
 	args := []string{"--statedir", stateDir}
 	if userspace {
@@ -178,7 +199,7 @@ func startDaemon(base, stateDir string, userspace bool) (*exec.Cmd, *os.File, er
 	logPath := filepath.Join(stateDir, "tailscaled.log")
 	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open daemon log: %w", err)
+		return nil, nil, 0, fmt.Errorf("open daemon log: %w", err)
 	}
 
 	cmd := exec.Command(bin, args...)
@@ -188,16 +209,86 @@ func startDaemon(base, stateDir string, userspace bool) (*exec.Cmd, *os.File, er
 	cmd.Stdout = lf
 	cmd.Stderr = lf
 
-	if err := cmd.Start(); err != nil {
-		lf.Close()
-		return nil, nil, fmt.Errorf("start: %w", err)
+	// The job keeps Windows from leaving an orphaned tailscaled (or its
+	// sub-processes) behind when the helper is killed without running
+	// cleanup.
+	job, jobErr := createKillOnCloseJob()
+	if jobErr != nil {
+		log.Printf("portable-tray: kill-on-close job unavailable (%v); running without it", jobErr)
+		job = 0
 	}
-	return cmd, lf, nil
+
+	if err := cmd.Start(); err != nil {
+		if job != 0 {
+			windows.CloseHandle(job)
+		}
+		lf.Close()
+		return nil, nil, 0, fmt.Errorf("start: %w", err)
+	}
+	if job != 0 {
+		if err := assignToJob(job, cmd.Process.Pid); err != nil {
+			log.Printf("portable-tray: joining the kill-on-close job failed (%v); running without it", err)
+			windows.CloseHandle(job)
+			job = 0
+		}
+	}
+	return cmd, lf, job, nil
 }
 
-func waitDaemon(lc *local.Client, timeout time.Duration) error {
+// createKillOnCloseJob creates a job object whose member processes are
+// terminated by Windows when the last handle to the job is closed.
+func createKillOnCloseJob() (windows.Handle, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("CreateJobObject: %w", err)
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		windows.CloseHandle(job)
+		return 0, fmt.Errorf("SetInformationJobObject: %w", err)
+	}
+	return job, nil
+}
+
+// assignToJob adds the process pid to the job object.
+func assignToJob(job windows.Handle, pid int) error {
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return fmt.Errorf("OpenProcess(%d): %w", pid, err)
+	}
+	defer windows.CloseHandle(h)
+	if err := windows.AssignProcessToJobObject(job, h); err != nil {
+		return fmt.Errorf("AssignProcessToJobObject: %w", err)
+	}
+	return nil
+}
+
+// processExited reports whether the process with the given pid has
+// terminated or is otherwise no longer accessible.
+func processExited(pid int) bool {
+	if pid <= 0 {
+		return true
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return true
+	}
+	defer windows.CloseHandle(h)
+	ev, err := windows.WaitForSingleObject(h, 0)
+	if err != nil {
+		return true
+	}
+	return ev == windows.WAIT_OBJECT_0
+}
+
+func waitDaemon(lc *local.Client, cmd *exec.Cmd, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		if cmd.Process != nil && processExited(cmd.Process.Pid) {
+			return fmt.Errorf("tailscaled exited early; another tailscaled may be occupying the local API, or it failed to start - check state\\tailscaled.log")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 		_, err := lc.StatusWithoutPeers(ctx)
 		cancel()
