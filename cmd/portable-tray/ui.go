@@ -76,8 +76,9 @@ type draftState struct {
 }
 
 type uiModel struct {
-	ctrl    appController
-	avatars *avatarCache
+	ctrl       appController
+	avatars    *avatarCache
+	avatarSigs map[string]*ui.Signal[ui.ImageSource]
 
 	status            *ui.Signal[*statusResponse]
 	busy              *ui.Signal[bool]
@@ -129,6 +130,7 @@ func newUIModel(ctrl appController, avatars *avatarCache) *uiModel {
 	return &uiModel{
 		ctrl:              ctrl,
 		avatars:           avatars,
+		avatarSigs:        make(map[string]*ui.Signal[ui.ImageSource]),
 		status:            ui.NewSignalFunc[*statusResponse](nil, func(a, b *statusResponse) bool { return reflect.DeepEqual(a, b) }),
 		busy:              ui.NewSignal(false),
 		banner:            ui.NewSignal(bannerMsg{}),
@@ -1291,24 +1293,38 @@ func (m *uiModel) avatarView(p profileInfo) {
 		fallback()
 		return
 	}
-	existing := m.avatars.existing(p.ProfilePicURL)
-	img := ui.NewSignal[ui.ImageSource](existing)
-	if existing == nil && m.avatars != nil {
-		c := ui.Current()
-		go func(u string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			defer cancel()
-			src := m.avatars.load(ctx, u)
-			if src != nil {
-				c.Post(func() { img.Set(src) })
-			}
-		}(p.ProfilePicURL)
-	}
+	img := m.avatarSignal(p.ProfilePicURL)
 	ui.Show(func() bool { return img.Get() == nil }, fallback, func() {
 		ui.Box().Style(s.Width(36), s.Height(36), s.Radius(18), s.Overflow(s.Clip), s.NoShrink(true)).Children(func() {
 			ui.Image(func() ui.ImageSource { return img.Get() }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 		})
 	})
+}
+
+// avatarSignal returns the signal that displays the profile picture at
+// rawURL. The signal is kept per URL so an in-flight load is not lost when
+// the view is rebuilt by the status polling. Both the creation and the
+// updates happen on the main thread (the loader posts back through
+// c.Post), so the cache map needs no lock.
+func (m *uiModel) avatarSignal(rawURL string) *ui.Signal[ui.ImageSource] {
+	if sig := m.avatarSigs[rawURL]; sig != nil {
+		return sig
+	}
+	src := m.avatars.existing(rawURL)
+	sig := ui.NewSignal[ui.ImageSource](src)
+	if src == nil && m.avatars != nil {
+		c := ui.Current()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			got := m.avatars.load(ctx, rawURL)
+			if got != nil {
+				c.Post(func() { sig.Set(got) })
+			}
+		}()
+	}
+	m.avatarSigs[rawURL] = sig
+	return sig
 }
 
 func (m *uiModel) settingsView(c *ui.Context) {
