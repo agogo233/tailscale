@@ -2,43 +2,17 @@ name: "Publish Container Image"
 on:
   workflow_dispatch: # 添加手动触发
   push:
-    # inputs:
-    #   foc:
-    #     required: false
-    #     type: boolean
-    #     default: true
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
     permissions:
       actions: write
-      contents: write
       packages: write # 必须授权以推送镜像
     steps:
       - name: 检出代码
         uses: actions/checkout@main
         with:
           fetch-depth: 0
-
-      # - name: 同步
-      #   if: ${{ inputs.foc }}
-      #   run: |
-      #     git clone --depth 1 https://github.com/tailscale/tailscale.git /tmp/tailscale
-
-      #     rm -rf /tmp/tailscale/.git
-      #     rm -rf /tmp/tailscale/.github
-
-      #     git config --global user.email ${{ secrets.EMAIL }}
-      #     git config --global user.name ${{ github.actor }}
-
-      #     rsync -av --exclude='.github/workflows' /tmp/tailscale/ .
-      #     rm -rf /tmp/tailscale
-
-      #     git add -A
-      #     Emoji=("🎉" "🤞" "✨" "🎁" "🎈" "🎄" "🎨" "💋" "🍓" "🍕" "🍉" "💐" "🌴" "🚀" "🛸" "🗽" "⛅" "🌈" "🔥" "⛄" "🐶" "🏅" "🦄" "🐤")
-      #     git commit -m "update at $(TZ='Asia/Shanghai' date +%Y-%m-%d)${Emoji[$[$RANDOM % ${#Emoji[@]}]]}"
-      #     git push "https://${{ github.actor }}:${{ github.token }}@github.com/${{ github.repository }}.git" main
-
 
       - name: 生成版本号
         run: |
@@ -61,8 +35,6 @@ jobs:
           echo "CONTAINER_NAME=$CONTAINER_NAME" >> $GITHUB_ENV
           LOWER_NAME=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "LOWER_NAME=$LOWER_NAME" >> $GITHUB_ENV
-          VERSION=${GITHUB_REF#refs/tags/v}
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
 
       - name: 登录到 GitHub Container Registry
         uses: docker/login-action@v3
@@ -77,7 +49,7 @@ jobs:
       # - name: 设置 Docker Buildx
       #   uses: docker/setup-buildx-action@v3
 
-      - name: 构建并推送 Docker 镜像
+      - name: 构建并推送 Docker 镜像 (beta: DockerfileDIY)
         uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
         with:
           file: DockerfileDIY
@@ -92,7 +64,7 @@ jobs:
           tags: |
             ghcr.io/${{ env.LOWER_NAME }}:beta
 
-      - name: 构建并推送 Docker 镜像
+      - name: 构建并推送 Docker 镜像 (latest: Dockerfile)
         uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
         with:
           file: Dockerfile
@@ -108,7 +80,7 @@ jobs:
             ghcr.io/${{ env.LOWER_NAME }}:latest
 
       - uses: actions/delete-package-versions@v5
-        with: 
+        with:
           package-name: ${{ env.CONTAINER_NAME }}
           package-type: 'container'
           min-versions-to-keep: 3
