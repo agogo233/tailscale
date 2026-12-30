@@ -344,30 +344,35 @@ func TestLoginRollback(t *testing.T) {
 
 	tests := []struct {
 		name         string
+		authKey      string
 		configure    func(*fakeLocalAPI)
 		wantRollback bool
 		wantErr      string
 	}{
 		{
 			name:         "switch empty fails",
+			authKey:      "tskey-auth",
 			configure:    func(f *fakeLocalAPI) { f.switchToEmptyErr = sentinel },
 			wantRollback: false,
 			wantErr:      "failed to create new profile",
 		},
 		{
 			name:         "get prefs fails",
+			authKey:      "tskey-auth",
 			configure:    func(f *fakeLocalAPI) { f.getPrefsErr = sentinel },
 			wantRollback: true,
 			wantErr:      "failed to load new profile preferences",
 		},
 		{
 			name:         "start fails",
+			authKey:      "tskey-auth",
 			configure:    func(f *fakeLocalAPI) { f.startErr = sentinel },
 			wantRollback: true,
 			wantErr:      "failed to start login",
 		},
 		{
 			name:         "start interactive fails",
+			authKey:      "",
 			configure:    func(f *fakeLocalAPI) { f.startInteractive = sentinel },
 			wantRollback: true,
 			wantErr:      "requesting interactive auth URL failed",
@@ -383,7 +388,7 @@ func TestLoginRollback(t *testing.T) {
 			}
 			tt.configure(f)
 			b := newPortableBackend(f)
-			err := b.Login(ctx, " https://control.example/ ", " tskey-auth ")
+			err := b.Login(ctx, " https://control.example/ ", tt.authKey)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("Login error = %v, want contains %q", err, tt.wantErr)
 			}
@@ -414,8 +419,8 @@ func TestLoginSuccess(t *testing.T) {
 	if p := f.startCalls[0].UpdatePrefs; !p.WantRunning || p.LoggedOut || p.ControlURL != "https://control.example" {
 		t.Errorf("started prefs = %+v", p)
 	}
-	if f.startInteractiveN != 1 {
-		t.Errorf("StartLoginInteractive calls = %d, want 1", f.startInteractiveN)
+	if f.startInteractiveN != 0 {
+		t.Errorf("StartLoginInteractive calls = %d, want 0 (auth key login)", f.startInteractiveN)
 	}
 	if len(f.switchProfileCall) != 0 {
 		t.Errorf("unexpected rollback: %v", f.switchProfileCall)
@@ -472,8 +477,8 @@ func TestRelogin(t *testing.T) {
 	if len(f.startCalls) != 1 || f.startCalls[0].AuthKey != "key" || !f.startCalls[0].UpdatePrefs.WantRunning {
 		t.Errorf("stopped relogin Start = %+v", f.startCalls)
 	}
-	if f.startInteractiveN != 1 {
-		t.Errorf("stopped relogin interactive = %d", f.startInteractiveN)
+	if f.startInteractiveN != 0 {
+		t.Errorf("stopped relogin interactive = %d, want 0 (auth key relogin)", f.startInteractiveN)
 	}
 }
 

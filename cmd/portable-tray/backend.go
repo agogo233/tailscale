@@ -483,7 +483,9 @@ func (b *portableBackend) Login(ctx context.Context, controlURL, authKey string)
 		rollback()
 		return fmt.Errorf("failed to start login: %w", err)
 	}
-	if stErr != nil || st == nil || !st.HaveNodeKey {
+	// An auth key makes registration fully machine-to-machine; requesting
+	// an interactive login on top of it would just re-consume the key.
+	if authKey == "" && (stErr != nil || st == nil || !st.HaveNodeKey) {
 		if err := b.lc.StartLoginInteractive(ctx); err != nil {
 			rollback()
 			return fmt.Errorf("login start succeeded but requesting interactive auth URL failed: %w", err)
@@ -520,8 +522,12 @@ func (b *portableBackend) Relogin(ctx context.Context, authKey string) error {
 			return fmt.Errorf("failed to start login: %w", err)
 		}
 	}
-	if err := b.lc.StartLoginInteractive(ctx); err != nil {
-		return fmt.Errorf("failed to request interactive login: %w", err)
+	// An auth key makes the re-registration machine-to-machine; only the
+	// key-less case needs an interactive login.
+	if authKey == "" {
+		if err := b.lc.StartLoginInteractive(ctx); err != nil {
+			return fmt.Errorf("failed to request interactive login: %w", err)
+		}
 	}
 	return nil
 }

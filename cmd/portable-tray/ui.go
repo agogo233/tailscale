@@ -519,8 +519,12 @@ func (m *uiModel) login(c *ui.Context) {
 			return
 		}
 		m.pendingSwitchBack.Set(prevID)
+		msg := "已发起登录，请在浏览器完成授权（或等待上方出现登录链接）。"
+		if authKey != "" {
+			msg = "已使用 Auth Key 发起登录；若长时间停留在“尚未完成登录”，请检查 Key 是否有效。"
+		}
 		m.refresh(c, true, true, func(bool) {
-			m.showBanner(c, "已发起登录，请在浏览器完成授权（或等待上方出现登录链接）。", "ok", false)
+			m.showBanner(c, msg, "ok", false)
 		})
 	})
 }
