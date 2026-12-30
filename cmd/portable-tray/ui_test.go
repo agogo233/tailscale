@@ -416,6 +416,36 @@ func TestUIModelDuplicateProfileMarkerAndDelete(t *testing.T) {
 	}
 }
 
+func TestUIModelAccountsCurrentProfileNotDuplicated(t *testing.T) {
+	st := testStatus()
+	st.Profiles = []profileInfo{
+		testProfile("p1", "Alice", true, true),
+		testProfile("p2", "Bob", false, true),
+	}
+	f := &fakeController{status: st}
+	model := newUIModel(f, nil)
+	tt := newModelTester(t, model, 1100, 1800)
+
+	waitFor(t, tt, func() bool {
+		return tt.HasText("Alice") && tt.HasText("Bob")
+	})
+	if tt.HasText("ID: p1") {
+		t.Errorf("current profile leaked into the identity list; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("ID: p2") {
+		t.Errorf("non-current profile missing from the list; texts=%q", tt.Texts())
+	}
+	rows := 0
+	for _, x := range tt.Texts() {
+		if strings.HasPrefix(x, "ID: ") {
+			rows++
+		}
+	}
+	if rows != 1 {
+		t.Errorf("identity list rendered %d rows, want 1; texts=%q", rows, tt.Texts())
+	}
+}
+
 func TestProfileIdentityDuplicateHelpers(t *testing.T) {
 	p1 := profileInfo{ID: "abcdef1234567890", LoginName: "Alice@Example.com", Tailnet: "Example", ControlURL: "https://Control.Example/"}
 	p2 := profileInfo{ID: "fedcba0987654321", LoginName: "alice@example.com", Tailnet: "example", ControlURL: "https://control.example"}

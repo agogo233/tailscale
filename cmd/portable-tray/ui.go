@@ -1003,7 +1003,15 @@ func (m *uiModel) accountsView(c *ui.Context) {
 				})
 			})
 		})
-		ui.For(m.profiles, func(p profileInfo) string { return p.ID }, func(p profileInfo) {
+		ui.For(func() []profileInfo {
+			var others []profileInfo
+			for _, p := range m.profiles.Get() {
+				if !p.Current {
+					others = append(others, p)
+				}
+			}
+			return others
+		}, func(p profileInfo) string { return p.ID }, func(p profileInfo) {
 			m.profileRow(c, p)
 		})
 		ui.Show(func() bool { return len(m.profiles.Get()) == 0 }, func() {
