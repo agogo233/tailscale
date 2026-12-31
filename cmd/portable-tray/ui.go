@@ -493,9 +493,22 @@ func (m *uiModel) switchProfile(c *ui.Context, id string) {
 		m.refresh(c, true, true, func(ok bool) {
 			if ok {
 				m.showBanner(c, "已切换身份。", "ok", true)
+				m.autoConnectAfterSwitch(c)
 			}
 		})
 	})
+}
+
+// autoConnectAfterSwitch connects the current profile if it is logged in but
+// the engine is stopped. ipnlocal only auto-starts the engine when the
+// profile's stored prefs say it should be running; profiles that were marked
+// stopped (for example on a previous exit) need an explicit connect to resume.
+func (m *uiModel) autoConnectAfterSwitch(c *ui.Context) {
+	st := m.status.Peek()
+	if st == nil || st.BackendState != ipn.Stopped.String() || !st.CurrentLoggedIn {
+		return
+	}
+	m.connect(c, true)
 }
 
 func (m *uiModel) login(c *ui.Context) {

@@ -26,7 +26,6 @@ import (
 	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
 	"tailscale.com/client/local"
-	"tailscale.com/ipn"
 	"tailscale.com/paths"
 )
 
@@ -137,19 +136,10 @@ func cleanup() {
 	cleanupOnce.Do(func() {
 		live := daemonCmd != nil && daemonCmd.Process != nil && !processExited(daemonCmd.Process.Pid)
 		if live {
-			if localClient != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_, err := localClient.EditPrefs(ctx, &ipn.MaskedPrefs{
-					Prefs:          ipn.Prefs{WantRunning: false},
-					WantRunningSet: true,
-				})
-				cancel()
-				if err != nil {
-					log.Printf("cleanup: daemon not responding (%v); killing without grace period", err)
-				} else {
-					time.Sleep(2 * time.Second)
-				}
-			}
+			// Don't touch the daemon's stored WantRunning on exit: the
+			// Job Object below kills the daemon anyway, and keeping the
+			// current profile's WantRunning=true lets the next launch
+			// auto-connect again.
 			daemonCmd.Process.Kill()
 		}
 		if daemonJob != 0 {

@@ -351,6 +351,63 @@ func TestUIModelLoginAndSwitchBack(t *testing.T) {
 	}
 }
 
+func TestUIModelSwitchProfileAutoConnect(t *testing.T) {
+	initial := testStatus() // p1: logged in but Stopped
+	p2 := testStatus()
+	p2.CurrentProfileID = "p2"
+	p2.CurrentProfileName = "New"
+	p2.CurrentLoggedIn = false
+	p2.HaveNodeKey = false
+	p2.Profiles = []profileInfo{
+		testProfile("p2", "New", true, false),
+		testProfile("p1", "Alice", false, true),
+	}
+	f := &fakeController{
+		status:     p2,
+		switchNext: map[string]*statusResponse{"p1": initial},
+	}
+	model := newUIModel(f, nil)
+	tt := newModelTester(t, model, 1100, 1800)
+	waitFor(t, tt, func() bool { return tt.HasText("New") })
+
+	if err := tt.Click("切换"); err != nil {
+		t.Fatalf("click switch: %v", err)
+	}
+	waitFor(t, tt, func() bool {
+		conns, _, _, _ := f.snapshot()
+		return len(conns) == 1 && conns[0]
+	})
+}
+
+func TestUIModelSwitchProfileNoAutoConnectWhenRunning(t *testing.T) {
+	running := testStatus()
+	running.BackendState = ipn.Running.String()
+	p2 := testStatus()
+	p2.CurrentProfileID = "p2"
+	p2.CurrentProfileName = "New"
+	p2.CurrentLoggedIn = false
+	p2.HaveNodeKey = false
+	p2.Profiles = []profileInfo{
+		testProfile("p2", "New", true, false),
+		testProfile("p1", "Alice", false, true),
+	}
+	f := &fakeController{
+		status:     p2,
+		switchNext: map[string]*statusResponse{"p1": running},
+	}
+	model := newUIModel(f, nil)
+	tt := newModelTester(t, model, 1100, 1800)
+	waitFor(t, tt, func() bool { return tt.HasText("New") })
+
+	if err := tt.Click("切换"); err != nil {
+		t.Fatalf("click switch: %v", err)
+	}
+	waitFor(t, tt, func() bool { return model.status.Peek().CurrentProfileID == "p1" })
+	if conns, _, _, _ := f.snapshot(); len(conns) != 0 {
+		t.Errorf("unexpected connect calls: %v", conns)
+	}
+}
+
 func TestUIModelRefreshErrorBanner(t *testing.T) {
 	f := &fakeController{statusErr: errors.New("status failed")}
 	model := newUIModel(f, nil)

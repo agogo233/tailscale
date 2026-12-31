@@ -113,7 +113,7 @@ func buildTrayMenu(m *uiModel, showWindow func()) *mygo.Menu {
 	return mygo.NewMenu(items)
 }
 
-func (m *uiModel) runTrayWork(work func(context.Context) error, after func(*ui.Context), forceRefresh bool) {
+func (m *uiModel) runTrayWork(work func(context.Context) error, after func(*ui.Context), forceRefresh bool, afterRefresh func(*ui.Context)) {
 	c := m.context()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -134,7 +134,11 @@ func (m *uiModel) runTrayWork(work func(context.Context) error, after func(*ui.C
 			if after != nil {
 				after(c)
 			}
-			m.refresh(c, true, forceRefresh, nil)
+			m.refresh(c, true, forceRefresh, func(ok bool) {
+				if ok && afterRefresh != nil {
+					afterRefresh(c)
+				}
+			})
 		})
 	}()
 }
@@ -142,7 +146,7 @@ func (m *uiModel) runTrayWork(work func(context.Context) error, after func(*ui.C
 func (m *uiModel) trayConnect(wantRunning bool) {
 	m.runTrayWork(func(ctx context.Context) error {
 		return m.ctrl.Connect(ctx, wantRunning)
-	}, nil, false)
+	}, nil, false, nil)
 }
 
 func (m *uiModel) traySwitchProfile(id string) {
@@ -151,7 +155,9 @@ func (m *uiModel) traySwitchProfile(id string) {
 	}, func(c *ui.Context) {
 		m.pendingSwitchBack.Set("")
 		m.showBanner(c, "已切换身份。", "ok", true)
-	}, true)
+	}, true, func(c *ui.Context) {
+		m.autoConnectAfterSwitch(c)
+	})
 }
 
 func (m *uiModel) traySetExitNode(id string) {
@@ -159,7 +165,7 @@ func (m *uiModel) traySetExitNode(id string) {
 	m.runTrayWork(func(ctx context.Context) error {
 		_, err := m.ctrl.SavePrefs(ctx, req)
 		return err
-	}, nil, true)
+	}, nil, true, nil)
 }
 
 func (m *uiModel) copyTrayIP() {
