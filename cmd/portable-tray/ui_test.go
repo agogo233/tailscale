@@ -333,9 +333,7 @@ func TestUIModelLoginAndSwitchBack(t *testing.T) {
 	if calls[0].controlURL != "https://control.example" {
 		t.Errorf("login controlURL = %q", calls[0].controlURL)
 	}
-	if got := model.authKey.Peek(); got != "" {
-		t.Errorf("authKey was not cleared after submit: %q", got)
-	}
+	waitFor(t, tt, func() bool { return model.authKey.Peek() == "" })
 
 	waitFor(t, tt, func() bool { return tt.HasText("取消并切回上一个身份") })
 	if err := tt.Click("取消并切回上一个身份"); err != nil {
@@ -358,6 +356,26 @@ func TestUIModelRefreshErrorBanner(t *testing.T) {
 	model := newUIModel(f, nil)
 	tt := newModelTester(t, model, 900, 700)
 	waitFor(t, tt, func() bool { return tt.HasText("status failed") })
+}
+
+func TestUIModelLoginKeepsAuthKeyOnFailure(t *testing.T) {
+	initial := testStatus()
+	f := &fakeController{status: initial, loginErr: errors.New("login failed")}
+	model := newUIModel(f, nil)
+	tt := newModelTester(t, model, 1100, 1800)
+	waitFor(t, tt, func() bool { return tt.HasText("Alice") })
+
+	if err := tt.Focus("Auth Key（可选）"); err != nil {
+		t.Fatalf("focus auth key: %v", err)
+	}
+	tt.Type("tskey-kept")
+	if err := tt.Click("登录 / 新增身份"); err != nil {
+		t.Fatalf("click login: %v", err)
+	}
+	waitFor(t, tt, func() bool { return tt.HasText("login failed") })
+	if got := model.authKey.Peek(); got != "tskey-kept" {
+		t.Errorf("authKey after failed login = %q, want kept for retry", got)
+	}
 }
 
 func TestMergeStatusPreservesExitNodes(t *testing.T) {

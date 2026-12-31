@@ -375,7 +375,14 @@ func TestLoginRollback(t *testing.T) {
 			authKey:      "",
 			configure:    func(f *fakeLocalAPI) { f.startInteractive = sentinel },
 			wantRollback: true,
-			wantErr:      "requesting interactive auth URL failed",
+			wantErr:      "requesting login failed",
+		},
+		{
+			name:         "start interactive fails with auth key",
+			authKey:      "tskey-auth",
+			configure:    func(f *fakeLocalAPI) { f.startInteractive = sentinel },
+			wantRollback: true,
+			wantErr:      "requesting login failed",
 		},
 	}
 	for _, tt := range tests {
@@ -419,8 +426,8 @@ func TestLoginSuccess(t *testing.T) {
 	if p := f.startCalls[0].UpdatePrefs; !p.WantRunning || p.LoggedOut || p.ControlURL != "https://control.example" {
 		t.Errorf("started prefs = %+v", p)
 	}
-	if f.startInteractiveN != 0 {
-		t.Errorf("StartLoginInteractive calls = %d, want 0 (auth key login)", f.startInteractiveN)
+	if f.startInteractiveN != 1 {
+		t.Errorf("StartLoginInteractive calls = %d, want 1 (login is only initiated by this call)", f.startInteractiveN)
 	}
 	if len(f.switchProfileCall) != 0 {
 		t.Errorf("unexpected rollback: %v", f.switchProfileCall)

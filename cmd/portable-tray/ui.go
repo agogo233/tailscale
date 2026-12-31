@@ -508,7 +508,6 @@ func (m *uiModel) login(c *ui.Context) {
 	}
 	controlURL := strings.TrimSpace(m.controlURL.Peek())
 	authKey := strings.TrimSpace(m.authKey.Peek())
-	m.authKey.Set("")
 	m.runAsync(c, func(ctx context.Context) error {
 		return m.ctrl.Login(ctx, controlURL, authKey)
 	}, func(err error) {
@@ -520,10 +519,11 @@ func (m *uiModel) login(c *ui.Context) {
 			m.refresh(c, true, false, nil)
 			return
 		}
+		m.authKey.Set("")
 		m.pendingSwitchBack.Set(prevID)
-		msg := "已发起登录，请在浏览器完成授权（或等待上方出现登录链接）。"
+		msg := "已发起登录，请在浏览器完成授权（或等待上方出现登录链接）。若链接未出现，该控制器可能未启用浏览器登录，请改用 Auth Key 登录。"
 		if authKey != "" {
-			msg = "已使用 Auth Key 发起登录；若长时间停留在“尚未完成登录”，请检查 Key 是否有效。"
+			msg = "已使用 Auth Key 发起登录；若长时间停留在“尚未完成登录”，请检查 Key 是否有效、控制器是否可达。"
 		}
 		m.refresh(c, true, true, func(bool) {
 			m.showBanner(c, msg, "ok", false)
@@ -544,7 +544,7 @@ func (m *uiModel) relogin(c *ui.Context) {
 			return
 		}
 		m.refresh(c, false, false, func(bool) {
-			m.showBanner(c, "已请求重新登录，请在浏览器完成授权。", "ok", false)
+			m.showBanner(c, "已请求重新登录，请在浏览器完成授权；若登录链接未出现，该控制器可能未启用浏览器登录。", "ok", false)
 		})
 	})
 }
@@ -917,6 +917,14 @@ func (m *uiModel) statusView(c *ui.Context) {
 							ui.Button("打开登录页").OnClick(func() { m.openAuthURL(c) })
 							ui.Button("复制登录链接").OnClick(func() { m.copyAuthURL(c) })
 						})
+					})
+				})
+				ui.Show(func() bool {
+					st := m.status.Get()
+					return st != nil && !isHTTPURL(st.AuthURL) && !st.CurrentLoggedIn
+				}, func() {
+					ui.Column().Style(authBoxStyle).Children(func() {
+						ui.Text("登录尚未完成且未出现登录链接：该控制器可能未启用浏览器登录（如 Headscale 默认配置），请在下方表单填入与当前控制器匹配且未被使用过的 Auth Key 后重新登录；若刚提交过 Key，请耐心等待完成。").Style(hintStyle)
 					})
 				})
 			})

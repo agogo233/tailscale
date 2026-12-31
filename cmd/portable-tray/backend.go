@@ -483,12 +483,16 @@ func (b *portableBackend) Login(ctx context.Context, controlURL, authKey string)
 		rollback()
 		return fmt.Errorf("failed to start login: %w", err)
 	}
-	// An auth key makes registration fully machine-to-machine; requesting
-	// an interactive login on top of it would just re-consume the key.
-	if authKey == "" && (stErr != nil || st == nil || !st.HaveNodeKey) {
+	// Start only stores the auth key in the new control client; the
+	// registration request is sent once a login is actually initiated.
+	// Without StartLoginInteractive a node without a node key never
+	// registers, with or without an auth key. This mirrors
+	// cmd/tailscale/cli/up.go, which calls StartLoginInteractive for
+	// !st.HaveNodeKey even when an auth key was provided.
+	if stErr != nil || st == nil || !st.HaveNodeKey {
 		if err := b.lc.StartLoginInteractive(ctx); err != nil {
 			rollback()
-			return fmt.Errorf("login start succeeded but requesting interactive auth URL failed: %w", err)
+			return fmt.Errorf("login start succeeded but requesting login failed: %w", err)
 		}
 	}
 	return nil
